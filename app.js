@@ -46,6 +46,20 @@ const state = {
   s8ShowGrid: true,
   s8ShowDims: true,
   s8ShowTitle: true,
+  // Stage 9: Building Dept Permitting & IBC Ch. 17 Special Inspections
+  s9Code: '2021',            // '2021' | '2024'
+  s9Risk: 'II',              // 'II' | 'III'
+  s9Sdc: 'B',                // 'B' | 'C' | 'D'
+  s9Seal: 'PE',              // 'PE' | 'SE'
+  s9AiscCert: true,          // AISC Certified Fabricator waiver (IBC 1704.2.5.1)
+  s9Checks: {
+    geotech: true,
+    calcBook: true,
+    drawings: true,
+    oshaPlan: true,
+    specialInsp: true,
+    planFees: true
+  },
   layers: {
     trusses: true,
     purlins: true,
@@ -1222,6 +1236,168 @@ function drawStage3Deflection(c3) {
   ctx.textAlign = 'center';
   const statusTag = c3.deflPass ? 'PASS' : 'FAIL — PONDING RISK!';
   ctx.fillText(`${c3.sec.name}: Δ = ${c3.defl.toFixed(2)}" (L/${c3.lOver}) — ${statusTag}`, (x1 + x2) / 2, Math.min(h - 10, topY + sagPx + 18));
+}
+
+// ============================================================
+// STAGE 9: PERMITTING, SUBMITTAL CHECKLIST & IBC CH. 17 ENGINE
+// ============================================================
+function computeStage9() {
+  const m = getMetrics();
+  const c3 = computeStage3();
+  const s4 = computeStage4();
+  const s5 = computeStage5();
+  const s6 = computeStage6();
+  const s7 = computeStage7();
+
+  const s3Pass = c3.stressPass && c3.deflPass;
+  const s4Pass = s4.overallPass;
+  const s5Pass = s5.overallPass;
+  const s6Pass = s6.overallPass;
+  const allEngPass = s3Pass && s4Pass && s5Pass && s6Pass;
+
+  const isHighSeismic = state.s9Sdc === 'C' || state.s9Sdc === 'D';
+  const seRecommended = state.s9Sdc === 'D' || state.s9Risk === 'III';
+
+  // 8-Item Municipal Plan Review Submittal Checklist
+  const checklist = [
+    { id: 'engGate', auto: true, checked: allEngPass, title: 'Live Code Compliance (Stages 3–6)', desc: allEngPass ? 'Purlins, Trusses, Columns, Footings & HSS Joints all PASS.' : 'One or more structural checks are currently FAILING — resolve before stamping!' },
+    { id: 'calcBook', auto: false, checked: state.s9Checks.calcBook, title: `${state.s9Seal}-Stamped Structural Calculation Book`, desc: `IBC ${state.s9Code} / ASCE 7 / AISC 360-16 / AISI S100 / ACI 318 complete package.` },
+    { id: 'drawings', auto: false, checked: state.s9Checks.drawings, title: 'Stamped CAD Blueprint Set (S-101, S-201, S-301)', desc: 'GA Roof Plan, Truss Shop Elevation & Anchor Bolt Setting Plan exported from Stage 8.' },
+    { id: 'geotech', auto: false, checked: state.s9Checks.geotech, title: `Geotechnical Soils Report (q_a = ${state.s5SoilQa.toLocaleString()} psf)`, desc: 'Boring logs, frost depth (36"+), allowable bearing & lateral earth pressure.' },
+    { id: 'specialInsp', auto: false, checked: state.s9Checks.specialInsp, title: 'IBC §1704.3 Statement of Special Inspections', desc: 'Signed by Owner, Engineer of Record (EOR) & approved 3rd-party agency.' },
+    { id: 'oshaPlan', auto: false, checked: state.s9Checks.oshaPlan, title: 'OSHA 1926.755 Erection & Anchor Stability Plan', desc: `4-anchor bolt pattern per column verified; temporary erection bracing noted.` },
+    { id: 'aiscFab', auto: true, checked: true, title: state.s9AiscCert ? 'AISC Certified Fabricator Certificate (IBC §1704.2.5.1)' : 'Shop Fabrication Special Inspection Contract', desc: state.s9AiscCert ? 'Waives continuous shop weld inspection; fabricator submits Certificate of Compliance.' : 'Non-certified shop requires 3rd-party CWI shop weld inspection.' },
+    { id: 'planFees', auto: false, checked: state.s9Checks.planFees, title: 'Building Dept Application & Plan Check Fee', desc: `Valuation basis: ~$${Math.round(s7.totalCost).toLocaleString()} structural shell (${m.area.toLocaleString()} ft²).` }
+  ];
+
+  const readyCount = checklist.filter(c => c.checked).length;
+  const pctReady = readyCount / checklist.length;
+  const submittalReady = allEngPass && readyCount === checklist.length;
+
+  // Dynamic IBC Chapter 17 Statement of Special Inspections Matrix
+  const inspections = [
+    {
+      ref: 'IBC 1705.2.1',
+      task: `High-Strength Bolting — (4) ${s6.bolt.name} Cap & Purlin Lap Bolts (Turn-of-Nut / Torque)`,
+      freq: 'Periodic',
+      agency: 'ICC Structural Steel / Bolting',
+      status: 'REQUIRED'
+    },
+    {
+      ref: 'IBC 1705.2.1',
+      task: `HSS Truss K-Joint Fillet Welds (${s6.weldSizeFrac} E70XX Visual & MT/UT per AWS D1.1)`,
+      freq: state.s9Sdc === 'D' ? 'Continuous' : 'Periodic',
+      agency: 'AWS Certified Welding Inspector (CWI)',
+      status: state.s9AiscCert ? 'FIELD ONLY (SHOP WAIVED)' : 'SHOP + FIELD'
+    },
+    {
+      ref: 'IBC 1705.2.2',
+      task: `Cold-Formed Z${state.purlinDepth}×14ga Purlin 3.5' Laps, Clips & Anti-Sag Bracing`,
+      freq: 'Periodic',
+      agency: 'ICC Structural Steel Inspector',
+      status: 'REQUIRED'
+    },
+    {
+      ref: 'IBC Table 1705.3',
+      task: `Concrete Placement, Slump & 28-Day Cylinder Break Tests (4,000 psi, ${Math.round(s7.totalConcreteCy)} CY)`,
+      freq: 'Continuous',
+      agency: 'ACI Field Testing Tech Grade I',
+      status: 'REQUIRED'
+    },
+    {
+      ref: 'IBC Table 1705.3',
+      task: `Footing #5 Rebar Mat (${s5.B.toFixed(1)}'×${s5.B.toFixed(1)}') & OSHA (4) 3/4"∅ Anchor Bolt Embedment`,
+      freq: 'Periodic',
+      agency: 'ICC Reinforced Concrete Inspector',
+      status: 'REQUIRED'
+    },
+    {
+      ref: 'IBC Table 1705.6',
+      task: `Footing Subgrade Bearing Verification (q_a ≥ ${state.s5SoilQa.toLocaleString()} psf) & Slab Compaction`,
+      freq: 'Periodic',
+      agency: 'Geotechnical Engineer / Soils Tech',
+      status: 'REQUIRED'
+    }
+  ];
+
+  if (isHighSeismic) {
+    inspections.push({
+      ref: 'IBC 1705.12',
+      task: `Seismic LFRS X-Bracing (${s5.rod.name}), Column Base Shear & AISC 341 Demand-Critical Welds`,
+      freq: 'Continuous',
+      agency: 'Seismic Special Inspector (SDC ' + state.s9Sdc + ')',
+      status: 'MANDATORY (SDC ' + state.s9Sdc + ')'
+    });
+  }
+
+  return {
+    m, s3Pass, s4Pass, s5Pass, s6Pass, allEngPass,
+    isHighSeismic, seRecommended,
+    checklist, readyCount, pctReady, submittalReady,
+    inspections
+  };
+}
+
+function exportPermitPackage() {
+  const s9 = computeStage9();
+  const s7 = computeStage7();
+  const win = window.open('', '_blank', 'width=920,height=800');
+  if (!win) return;
+
+  const badge = ok => `<span style="padding:2px 8px;border-radius:4px;font-weight:700;font-size:11px;background:${ok ? '#dcfce7' : '#fee2e2'};color:${ok ? '#166534' : '#991b1b'};">${ok ? 'PASS / READY' : 'ACTION NEEDED'}</span>`;
+
+  win.document.write(`<!DOCTYPE html>
+<html><head><title>IBC Chapter 17 Statement of Special Inspections &amp; Permit Cover</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #0f172a; padding: 32px; max-width: 860px; margin: 0 auto; line-height: 1.5; }
+  h1 { font-size: 19px; border-bottom: 2px solid #0284c7; padding-bottom: 8px; margin-bottom: 6px; }
+  h2 { font-size: 13.5px; text-transform: uppercase; letter-spacing: 0.05em; color: #0369a1; margin: 22px 0 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+  .meta { font-size: 12px; color: #475569; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+  th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .mono { font-family: ui-monospace, Menlo, monospace; }
+  .seal-box { margin-top: 24px; display: flex; justify-content: space-between; gap: 20px; border: 1px solid #94a3b8; padding: 16px; border-radius: 6px; background: #f8fafc; }
+  .seal-circle { width: 92px; height: 92px; border: 3px double #0f172a; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; text-align: center; }
+  .print-btn { float: right; background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  @media print { .print-btn { display: none; } }
+</style></head><body>
+  <button class="print-btn" onclick="window.print()">Print / Save Permit Package PDF</button>
+  <h1>Building Department Submittal Cover &amp; Statement of Special Inspections</h1>
+  <div class="meta">Project: <strong>${state.span}' &times; ${s9.m.length}' &times; ${state.clearHeight}' Industrial Steel Warehouse (${s9.m.area.toLocaleString()} ft&sup2;)</strong> &bull; Code: <strong>${state.s9Code} IBC</strong> &bull; Risk Category <strong>${state.s9Risk}</strong> &bull; Seismic Design Category <strong>${state.s9Sdc}</strong></div>
+
+  <h2>1. Structural Design Verification Gate Audit</h2>
+  <table>
+    <tr><th>Design Stage</th><th>Governing Standard</th><th>Status</th></tr>
+    <tr><td>Stage 3 — Secondary Framing (Z-Purlins &amp; Wall Girts)</td><td>AISI S100 / IBC Table 1604.3</td><td>${badge(s9.s3Pass)}</td></tr>
+    <tr><td>Stage 4 — Primary Steel Trusses (Chords, Webs &amp; Uplift)</td><td>AISC 360-16 ASD / LRFD</td><td>${badge(s9.s4Pass)}</td></tr>
+    <tr><td>Stage 5 — Columns, Lateral X-Bracing &amp; Spread Footings</td><td>AISC Ch. H / ACI 318 / OSHA 1926.755</td><td>${badge(s9.s5Pass)}</td></tr>
+    <tr><td>Stage 6 — Steel Connections &amp; HSS Welded Joints</td><td>AISC 360-16 Ch. J &amp; K</td><td>${badge(s9.s6Pass)}</td></tr>
+  </table>
+
+  <h2>2. IBC Chapter 17 Statement of Special Inspections (§1704.3)</h2>
+  <table>
+    <tr><th>IBC Section</th><th>Required Inspection &amp; Verification Scope</th><th>Frequency</th><th>Approved Agency</th><th>Scope</th></tr>
+    ${s9.inspections.map(i => `<tr><td class="mono">${i.ref}</td><td>${i.task}</td><td><strong>${i.freq}</strong></td><td>${i.agency}</td><td class="mono">${i.status}</td></tr>`).join('')}
+  </table>
+
+  <h2>3. Submittal Package Transmittal &amp; Engineer of Record Seal</h2>
+  <div class="seal-box">
+    <div>
+      <p style="margin:0 0 6px;"><strong>Included Documents:</strong></p>
+      <p style="margin:0;font-size:12px;">&bull; Structural Calculation Book (Stages 1&ndash;7, Est. Shell Valuation: $${Math.round(s7.totalCost).toLocaleString()})<br>
+      &bull; CAD Blueprints: Sheet S-101 (Roof Plan), S-201 (Truss Elevation), S-301 (Foundation &amp; Anchor Plan)<br>
+      &bull; Geotechnical Report (q_a = ${state.s5SoilQa.toLocaleString()} psf) &amp; IBC Ch. 17 Statement of Special Inspections</p>
+      <p style="margin:12px 0 0;font-size:12px;"><strong>Engineer of Record Signature:</strong> ___________________________ &nbsp; <strong>Date:</strong> ______________</p>
+    </div>
+    <div class="seal-circle">
+      <span style="font-size:8px;">STATE LICENSED</span>
+      <span style="font-size:18px;margin:2px 0;">${state.s9Seal}</span>
+      <span style="font-size:8px;">STRUCTURAL</span>
+    </div>
+  </div>
+</body></html>`);
+  win.document.close();
 }
 
 // ============================================================
@@ -2783,6 +2959,8 @@ function updateUI() {
     conceptEl.innerHTML = `<h4>Steel Intensity Benchmark</h4><p>Commercial US steel warehouses typically average <strong>4.5 to 7.5 lbs/ft&sup2;</strong> of structural steel. Try switching Bay Spacing (20' vs 25' vs 30') or Roof Pitch to watch tonnage and cost shift in real time!</p>`;
   } else if (state.activeTab === 'cad') {
     conceptEl.innerHTML = `<h4>AutoCAD R12 DXF Standard</h4><p>DXF files exported here use <strong>AC1009 (R12)</strong> geometry with standard AIA/AISC structural layers (<code>S-FRAME</code>, <code>S-PURLIN</code>, <code>S-FOOT</code>), opening cleanly in AutoCAD, LibreCAD, FreeCAD, and QCAD.</p>`;
+  } else if (state.activeTab === 'permit') {
+    conceptEl.innerHTML = `<h4>IBC Chapter 17 Inspections</h4><p>A PE/SE stamp gets you the permit, while <strong>IBC Chapter 17 Special Inspections</strong> verify the ironworkers and concrete crew actually built it to spec (weld tests, bolt torque, 4,000 psi concrete cylinders).</p>`;
   } else {
     conceptEl.innerHTML = `<h4>Why Z-Shaped Purlins?</h4><p>Unlike C-channels, Z-purlins nest inside each other over interior frames. Bolting the 2–3 ft lap creates a <strong>continuous multi-span beam</strong>, cutting bending moment and deflection dramatically.</p>`;
   }
@@ -2922,6 +3100,87 @@ function updateUI() {
     dxfPrevEl.textContent = dxfStr.split('\n').slice(0, 26).join('\n') + '\n...';
   }
 
+  // Stage 9 Live Permitting & IBC Chapter 17 UI
+  const s9 = computeStage9();
+  document.getElementById('val-s9-code').textContent = `${state.s9Code} IBC`;
+  document.getElementById('val-s9-risk').textContent = state.s9Risk === 'II' ? 'Cat II (Std)' : 'Cat III (High)';
+  document.getElementById('val-s9-sdc').textContent = `SDC ${state.s9Sdc} (${state.s9Sdc === 'B' ? 'Low' : (state.s9Sdc === 'C' ? 'Mod' : 'High')})`;
+  document.getElementById('val-s9-seal').textContent = state.s9Seal === 'PE' ? 'PE License' : 'SE License';
+
+  document.getElementById('s9-checklist-badge').textContent = `${s9.readyCount} / ${s9.checklist.length} Submittal Items Ready`;
+  document.getElementById('s9-insp-badge').textContent = `${s9.inspections.length} Required Inspections • ${state.s9Code} IBC`;
+
+  const checkBody = document.getElementById('s9-checklist-body');
+  if (checkBody) {
+    checkBody.innerHTML = s9.checklist.map(item => `
+      <label class="permit-item ${item.checked ? 'checked' : (!item.auto ? '' : 'blocked')}">
+        <input type="checkbox" data-s9-check="${item.id}" ${item.checked ? 'checked' : ''} ${item.auto ? 'disabled' : ''}>
+        <div class="permit-item-body">
+          <span class="permit-item-title">${item.title}</span>
+          <span class="permit-item-desc">${item.desc}</span>
+        </div>
+      </label>
+    `).join('');
+    checkBody.querySelectorAll('input[data-s9-check]:not([disabled])').forEach(cb => {
+      cb.addEventListener('change', e => {
+        state.s9Checks[e.target.dataset.s9Check] = e.target.checked;
+        updateUI();
+      });
+    });
+  }
+
+  const inspTbody = document.getElementById('s9-insp-tbody');
+  if (inspTbody) {
+    inspTbody.innerHTML = s9.inspections.map(i => `
+      <tr>
+        <td class="mono-val text-sky">${i.ref}</td>
+        <td><strong>${i.task}</strong></td>
+        <td><span class="bom-cat-pill ${i.freq === 'Continuous' ? 'misc' : 'primary'}">${i.freq}</span></td>
+        <td>${i.agency}</td>
+        <td class="mono-val text-emerald">${i.status}</td>
+      </tr>
+    `).join('');
+  }
+
+  const s9Badge = document.getElementById('s9-overall-badge');
+  s9Badge.textContent = s9.submittalReady ? 'SUBMITTAL READY' : 'ACTION NEEDED';
+  s9Badge.className = `badge-mini ${s9.submittalReady ? 'pass' : 'fail'}`;
+
+  const progPct = Math.round(s9.pctReady * 100);
+  document.getElementById('s9-prog-val').textContent = `${progPct}%`;
+  const progBar = document.getElementById('s9-prog-bar');
+  progBar.style.width = `${progPct}%`;
+  progBar.className = `meter-fill ${s9.submittalReady ? 'pass' : (progPct >= 75 ? 'warn' : 'fail')}`;
+  document.getElementById('s9-prog-sub').textContent = s9.allEngPass
+    ? `${s9.readyCount} of ${s9.checklist.length} submittal package items complete`
+    : 'Engineering Gate BLOCKED — fix failing structural check first!';
+
+  const setGate = (id, ok) => {
+    const el = document.getElementById(id);
+    el.textContent = ok ? 'PASS' : 'FAIL';
+    el.className = `mono-val ${ok ? 'text-emerald' : 'text-amber'}`;
+  };
+  setGate('s9-gate-s3', s9.s3Pass);
+  setGate('s9-gate-s4', s9.s4Pass);
+  setGate('s9-gate-s5', s9.s5Pass);
+  setGate('s9-gate-s6', s9.s6Pass);
+
+  const s9Alert = document.getElementById('s9-permit-alert');
+  s9Alert.className = `s3-alert ${s9.submittalReady ? '' : 'fail'}`;
+  s9Alert.innerHTML = s9.submittalReady
+    ? `<strong>READY FOR PLAN CHECK:</strong> All structural stages PASS and ${s9.inspections.length} IBC Ch. 17 special inspections are scheduled.`
+    : (!s9.allEngPass
+      ? `<strong>PLAN-CHECK REJECTION RISK:</strong> One or more structural stages (3–6) are currently FAILING. Resolve before PE/SE stamping!`
+      : `<strong>INCOMPLETE PACKAGE:</strong> Complete the remaining checklist items before submitting to the Building Department.`);
+
+  document.getElementById('s9-seal-letters').textContent = state.s9Seal === 'PE' ? 'P.E.' : 'S.E.';
+  document.getElementById('s9-seal-title').textContent = state.s9Seal === 'SE'
+    ? 'SE Structural Seal Active'
+    : (s9.seRecommended ? 'PE Selected (SE Recommended)' : 'PE Stamp Required');
+  document.getElementById('s9-seal-note').textContent = s9.seRecommended
+    ? `High seismic (SDC ${state.s9Sdc}) or Risk Cat ${state.s9Risk} jurisdictions (CA, WA, IL, HI) often mandate an S.E. Structural Engineer stamp.`
+    : `Signed & sealed calc book + S-101/S-201/S-301 drawings required by municipal plan checker.`;
+
   // Redraw active viewport
   if (state.activeTab === '3d') rebuild3DModel();
   else if (state.activeTab === 'plan') drawPlan();
@@ -2952,13 +3211,15 @@ function switchTab(tab) {
   document.getElementById('section-stage6-controls').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('section-stage7-controls').classList.toggle('hidden', tab !== 'bom');
   document.getElementById('section-stage8-controls').classList.toggle('hidden', tab !== 'cad');
+  document.getElementById('section-stage9-controls').classList.toggle('hidden', tab !== 'permit');
+  document.getElementById('inspector-stage9-card').classList.toggle('hidden', tab !== 'permit');
   document.getElementById('inspector-stage8-card').classList.toggle('hidden', tab !== 'cad');
   document.getElementById('inspector-stage7-card').classList.toggle('hidden', tab !== 'bom');
   document.getElementById('inspector-stage6-card').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('inspector-stage5-card').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections' || tab === 'bom' || tab === 'cad');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections' || tab === 'bom' || tab === 'cad' || tab === 'permit');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -3072,6 +3333,15 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('toggle-s8-title').addEventListener('change', e => { state.s8ShowTitle = e.target.checked; updateUI(); });
   document.getElementById('btn-export-dxf').addEventListener('click', exportActiveDxf);
   document.getElementById('btn-export-svg').addEventListener('click', exportActiveSvg);
+
+  // Stage 9 Controls (Permitting & IBC Ch. 17 Special Inspections)
+  bindSegmented('s9-code-group', val => { state.s9Code = val; });
+  bindSegmented('s9-risk-group', val => { state.s9Risk = val; });
+  bindSegmented('s9-sdc-group', val => { state.s9Sdc = val; });
+  bindSegmented('s9-seal-group', val => { state.s9Seal = val; });
+  document.getElementById('toggle-s9-aisc').addEventListener('change', e => { state.s9AiscCert = e.target.checked; updateUI(); });
+  document.getElementById('btn-export-permit-pkg').addEventListener('click', exportPermitPackage);
+  document.getElementById('btn-export-report-s9').addEventListener('click', exportCalculationReport);
 
   // Stage 4 Truss Controls
   document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });

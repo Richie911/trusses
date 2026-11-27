@@ -977,3 +977,119 @@ input[type="range"]::-webkit-slider-thumb:hover {
   overflow-y: auto;
   white-space: pre;
 }
+
+/* ============================================================
+   STAGE 9: PERMITTING & IBC CHAPTER 17 SPECIAL INSPECTIONS
+   ============================================================ */
+.permit-list-wrap {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  align-content: start;
+}
+
+.permit-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.permit-item:hover {
+  border-color: var(--border-strong);
+}
+
+.permit-item.checked {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.permit-item.blocked {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.permit-item input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--accent-emerald);
+  cursor: pointer;
+}
+
+.permit-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.permit-item-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.permit-item-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.pe-seal-card {
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pe-seal-ring {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px double var(--accent-amber);
+  background: rgba(245, 158, 11, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-amber);
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+.pe-seal-ring strong {
+  font-size: 14px;
+  line-height: 1.1;
+}
+
+.pe-seal-top,
+.pe-seal-bot {
+  font-size: 6px;
+  letter-spacing: 0.06em;
+  opacity: 0.85;
+}
+
+.pe-seal-meta strong {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.pe-seal-meta p {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  margin: 0;
+}

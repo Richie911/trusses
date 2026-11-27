@@ -66,6 +66,10 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
           CAD / DXF
         </button>
+        <button class="view-tab" data-tab="permit" role="tab" aria-selected="false" title="Building Dept Permitting & IBC Ch. 17 Special Inspections">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+          Permitting
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -247,6 +251,72 @@
           <p class="helper-note" id="load-case-note">
             Gravity (21 psf &rarr; 525 plf): Top chord in <strong>compression</strong>, bottom chord in <strong>tension</strong>. Hover any member to inspect FEA forces.
           </p>
+        </div>
+
+        <!-- STAGE 9: PERMITTING & IBC CHAPTER 17 CONTROLS (Visible in Permit Tab) -->
+        <div class="sidebar-section hidden" id="section-stage9-controls">
+          <div class="section-header">
+            <span>Stage 9: Permit &amp; IBC Ch. 17</span>
+            <span class="unit-tag">Submittal</span>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>IBC Code Cycle</label>
+              <span class="mono-val" id="val-s9-code">2021 IBC</span>
+            </div>
+            <div class="segmented-control" id="s9-code-group">
+              <button type="button" class="seg-btn active" data-val="2021">2021 IBC</button>
+              <button type="button" class="seg-btn" data-val="2024">2024 IBC</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Risk Category (Tbl 1604.5)</label>
+              <span class="mono-val" id="val-s9-risk">Cat II (Std)</span>
+            </div>
+            <div class="segmented-control" id="s9-risk-group">
+              <button type="button" class="seg-btn active" data-val="II">Cat II</button>
+              <button type="button" class="seg-btn" data-val="III">Cat III</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Seismic Design Cat (SDC)</label>
+              <span class="mono-val" id="val-s9-sdc">SDC B (Low)</span>
+            </div>
+            <div class="segmented-control" id="s9-sdc-group">
+              <button type="button" class="seg-btn active" data-val="B">A / B</button>
+              <button type="button" class="seg-btn" data-val="C">SDC C</button>
+              <button type="button" class="seg-btn" data-val="D">SDC D</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Engineer of Record Seal</label>
+              <span class="mono-val" id="val-s9-seal">PE License</span>
+            </div>
+            <div class="segmented-control" id="s9-seal-group">
+              <button type="button" class="seg-btn active" data-val="PE">PE Stamp</button>
+              <button type="button" class="seg-btn" data-val="SE">SE Stamp</button>
+            </div>
+          </div>
+
+          <label class="toggle-row" style="margin-bottom: 10px;">
+            <span>AISC Certified Fabricator</span>
+            <input type="checkbox" id="toggle-s9-aisc" checked>
+            <span class="switch"></span>
+          </label>
+
+          <button type="button" class="btn-primary-sm" id="btn-export-permit-pkg">
+            Export Permit Cover &amp; IBC Ch. 17 (PDF)
+          </button>
+          <button type="button" class="btn-secondary-sm" id="btn-export-report-s9">
+            Export Master Calc Book (PDF)
+          </button>
         </div>
 
         <!-- STAGE 8: CAD / DXF BLUEPRINT EXPORT CONTROLS (Visible in CAD Tab) -->
@@ -690,6 +760,38 @@
             </div>
           </div>
         </section>
+        <!-- STAGE 9: BUILDING DEPT PERMITTING & IBC CH. 17 SPECIAL INSPECTIONS VIEW -->
+        <section id="view-permit" class="viewport-pane">
+          <div class="stage3-grid">
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span>Municipal Building Department Submittal Checklist (Plan Review Package)</span>
+                <span class="mono-val text-sky" id="s9-checklist-badge">8 / 8 Submittal Items Ready</span>
+              </div>
+              <div class="permit-list-wrap" id="s9-checklist-body"></div>
+            </div>
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span>IBC Chapter 17 Statement of Special Inspections (Structural Steel, Concrete &amp; Soils)</span>
+                <span class="mono-val text-emerald" id="s9-insp-badge">7 Required Inspections &bull; 2021 IBC</span>
+              </div>
+              <div class="bom-table-wrap">
+                <table class="bom-table">
+                  <thead>
+                    <tr>
+                      <th>IBC Ref.</th>
+                      <th>Verification &amp; Inspection Task</th>
+                      <th>Frequency</th>
+                      <th>Inspector / Agency</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="s9-insp-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <!-- RIGHT PROPERTIES & ENGINEERING INSPECTOR -->
@@ -714,6 +816,46 @@
             <div class="kpi-card">
               <span class="kpi-label">Total Frames</span>
               <span class="kpi-value mono-val" id="kpi-frames">5</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STAGE 9: PERMIT READINESS & EOR SEAL AUDIT (Visible in Permit Tab) -->
+        <div class="sidebar-section hidden" id="inspector-stage9-card">
+          <div class="section-header">
+            <span>Plan-Check Gate Audit</span>
+            <span class="badge-mini pass" id="s9-overall-badge">SUBMITTAL READY</span>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>Submittal Package Completion</span>
+              <strong class="mono-val" id="s9-prog-val">100%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s9-prog-bar" style="width:100%;"></div></div>
+            <div class="check-sub mono-val" id="s9-prog-sub">All 4 Engineering Stages &amp; Docs Verified</div>
+          </div>
+
+          <div class="prop-list" style="margin-top: 8px;">
+            <div class="prop-row"><span>Stage 3 (Purlins / AISI)</span><strong class="mono-val" id="s9-gate-s3">PASS</strong></div>
+            <div class="prop-row"><span>Stage 4 (Truss / AISC)</span><strong class="mono-val" id="s9-gate-s4">PASS</strong></div>
+            <div class="prop-row"><span>Stage 5 (Cols &amp; Footings)</span><strong class="mono-val" id="s9-gate-s5">PASS</strong></div>
+            <div class="prop-row"><span>Stage 6 (Joints / Ch. K)</span><strong class="mono-val" id="s9-gate-s6">PASS</strong></div>
+          </div>
+
+          <div class="s3-alert" id="s9-permit-alert">
+            <strong>READY FOR PLAN CHECK:</strong> All structural checks pass and IBC Ch. 17 special inspections are scheduled.
+          </div>
+
+          <div class="pe-seal-card">
+            <div class="pe-seal-ring" id="s9-seal-ring">
+              <span class="pe-seal-top">STATE LICENSED</span>
+              <strong id="s9-seal-letters">P.E.</strong>
+              <span class="pe-seal-bot">STRUCTURAL</span>
+            </div>
+            <div class="pe-seal-meta">
+              <strong id="s9-seal-title">PE Stamp Required</strong>
+              <p id="s9-seal-note">Signed &amp; sealed calc book + S-101/S-201/S-301 drawings required by municipal plan checker.</p>
             </div>
           </div>
         </div>
