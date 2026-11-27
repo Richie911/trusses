@@ -1,0 +1,1371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>StructLab — Animation Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <style>
+    :root {
+      --bg-canvas: #090d16;
+      --bg-surface: #0f1523;
+      --bg-elevated: #161f33;
+      --bg-hover: #1e2942;
+      --border-subtle: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.28);
+
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+    /* TOP BAR */
+    .topbar {
+      height: 52px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 12px;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 8px;
+      background: linear-gradient(135deg, #d97706, #f59e0b);
+      color: #090d16; display: grid; place-items: center;
+      box-shadow: 0 0 16px rgba(245, 158, 11, 0.28);
+    }
+    .brand-title { display: flex; align-items: center; gap: 8px; }
+    .brand-name { font-weight: 700; font-size: 14px; letter-spacing: -0.02em; }
+    .brand-sep { color: var(--text-muted); }
+    .project-sub { font-family: var(--font-mono); font-size: 12px; color: var(--amber); font-weight: 600; }
+
+    /* ANIMATION MODULE SWITCHER */
+    .anim-switcher {
+      display: flex;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .anim-tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: transparent; border: none; color: var(--text-secondary);
+      font-family: var(--font-sans); font-size: 12px; font-weight: 500;
+      padding: 6px 11px; border-radius: 5px; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .anim-tab:hover { color: var(--text-primary); background: rgba(255,255,255,0.03); }
+    .anim-tab.active {
+      background: var(--bg-elevated);
+      color: var(--amber);
+      box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.35);
+    }
+    .tab-idx {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+      width: 16px; height: 16px; border-radius: 4px;
+      background: rgba(148,163,184,0.14); color: var(--text-secondary);
+      display: grid; place-items: center;
+    }
+    .anim-tab.active .tab-idx { background: var(--amber); color: #090d16; }
+
+    .nav-link-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      text-decoration: none; background: transparent;
+      border: 1px solid var(--border-subtle); color: var(--text-secondary);
+      font-size: 12px; font-weight: 500; padding: 6px 10px; border-radius: 6px;
+      transition: all 0.15s ease;
+    }
+    .nav-link-btn:hover { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--border-strong); }
+
+    /* WORKSPACE */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 280px 1fr 296px;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .sidebar { background: var(--bg-surface); overflow-y: auto; display: flex; flex-direction: column; }
+    .sidebar-left { border-right: 1px solid var(--border-subtle); }
+    .sidebar-right { border-left: 1px solid var(--border-subtle); }
+
+    .section { padding: 14px; border-bottom: 1px solid var(--border-subtle); }
+    .section-title {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 11px;
+    }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .hidden { display: none !important; }
+
+    /* STEPPER */
+    .stepper { display: flex; flex-direction: column; gap: 6px; }
+    .step-item {
+      display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left;
+      background: var(--bg-canvas); border: 1px solid var(--border-subtle);
+      border-radius: 7px; padding: 8px 10px; color: var(--text-secondary); cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .step-item:hover { border-color: var(--border-strong); color: var(--text-primary); }
+    .step-item.active { background: var(--sky-soft); border-color: rgba(56, 189, 248, 0.45); color: var(--text-primary); }
+    .step-item.done .step-num { background: var(--emerald); color: #06131f; }
+    .step-item.active .step-num { background: var(--sky); color: #06131f; }
+    .step-num {
+      width: 20px; height: 20px; border-radius: 50%; background: var(--bg-elevated);
+      color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+      display: grid; place-items: center; flex-shrink: 0; margin-top: 1px;
+    }
+    .step-label { font-size: 12px; font-weight: 600; display: block; line-height: 1.3; }
+    .step-sub { font-size: 10.5px; color: var(--text-muted); display: block; margin-top: 2px; }
+    .step-item.active .step-sub { color: #bae6fd; }
+
+    /* BUTTONS & SLIDERS */
+    .playback-row { display: flex; gap: 6px; margin-top: 10px; }
+    .btn-primary {
+      flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      background: var(--sky); color: #06131f; border: none; border-radius: 6px;
+      padding: 8px 10px; font-family: var(--font-sans); font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: filter 0.15s ease;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-primary.playing { background: var(--amber); }
+    .btn-secondary {
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--bg-elevated); color: var(--text-secondary);
+      border: 1px solid var(--border-subtle); border-radius: 6px;
+      padding: 8px 10px; font-size: 12px; cursor: pointer;
+    }
+    .btn-secondary:hover { color: var(--text-primary); border-color: var(--border-strong); }
+
+    .control-group { margin-bottom: 12px; }
+    .control-group:last-child { margin-bottom: 0; }
+    .control-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; color: var(--text-secondary); }
+    .val-badge { font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--sky); background: var(--sky-soft); padding: 1px 6px; border-radius: 4px; }
+    .val-badge.amber { color: var(--amber); background: var(--amber-soft); }
+
+    input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 5px; background: var(--bg-elevated); border-radius: 999px; outline: none; cursor: pointer; }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 50%;
+      background: var(--sky); border: 2px solid var(--bg-surface); box-shadow: 0 0 0 1px rgba(56,189,248,0.5);
+    }
+    input[type="range"].amber-range::-webkit-slider-thumb { background: var(--amber); box-shadow: 0 0 0 1px rgba(245,158,11,0.5); }
+
+    .segmented { display: flex; background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px; gap: 2px; margin-top: 6px; }
+    .seg-btn {
+      flex: 1; background: transparent; border: none; color: var(--text-secondary);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 500; padding: 5px 4px;
+      border-radius: 4px; cursor: pointer; transition: all 0.15s ease;
+    }
+    .seg-btn:hover { color: var(--text-primary); }
+    .seg-btn.active { background: var(--sky-soft); color: var(--sky); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.35); }
+
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 5px 0; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }
+    .toggle-row:hover { color: var(--text-primary); }
+    .toggle-row input { display: none; }
+    .switch { width: 30px; height: 17px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 999px; position: relative; transition: all 0.16s ease; }
+    .switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--text-muted); transition: all 0.16s ease; }
+    .toggle-row input:checked + .switch { background: var(--sky-soft); border-color: var(--sky); }
+    .toggle-row input:checked + .switch::after { transform: translateX(13px); background: var(--sky); }
+
+    /* CENTER VIEWPORTS */
+    .center-area { position: relative; background: var(--bg-canvas); overflow: hidden; min-width: 0; min-height: 0; }
+    .module-view { position: absolute; inset: 0; display: none; }
+    .module-view.active { display: grid; }
+
+    /* Module 1: Split 3D + 2D */
+    #mod-purlin { grid-template-rows: 1.2fr 0.85fr; }
+    /* Module 2: Full 3D Wind Tunnel */
+    #mod-wind { grid-template-rows: 1fr; }
+    /* Module 3: Split Uplift Bowing + Roof Heatmap */
+    #mod-uplift { grid-template-rows: 1.15fr 0.85fr; padding: 12px; gap: 10px; }
+    /* Module 4: Full Anchor Tension Zoom */
+    #mod-anchor { grid-template-rows: 1fr; padding: 12px; }
+
+    .pane {
+      position: relative; overflow: hidden; min-height: 0;
+      background:
+        radial-gradient(circle at 50% 10%, rgba(56, 189, 248, 0.05), transparent 60%),
+        radial-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px);
+      background-size: 100% 100%, 22px 22px;
+    }
+    .pane-2d { border-top: 1px solid var(--border-strong); background: #070b12; }
+    .card-pane {
+      position: relative; display: flex; flex-direction: column; overflow: hidden;
+      background: rgba(15, 21, 35, 0.9); border: 1px solid var(--border-subtle); border-radius: 8px; min-height: 0;
+    }
+    .card-pane-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; background: var(--bg-elevated); border-bottom: 1px solid var(--border-subtle);
+      font-size: 11.5px; font-weight: 600; color: var(--text-secondary); flex-shrink: 0;
+    }
+    .full-canvas { width: 100%; height: 100%; flex: 1; min-height: 0; display: block; }
+
+    /* HUDS */
+    .hud-tl { position: absolute; top: 10px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; z-index: 10; }
+    .hud-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(15, 21, 35, 0.85); backdrop-filter: blur(8px);
+      border: 1px solid var(--border-subtle); padding: 4px 9px; border-radius: 999px;
+      font-size: 11px; color: var(--text-secondary);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .dot-sky { background: var(--sky); }
+    .dot-amber { background: var(--amber); }
+    .dot-emerald { background: var(--emerald); }
+    .dot-red { background: var(--red); }
+    .dot-slate { background: #94a3b8; }
+
+    .hud-bl {
+      position: absolute; bottom: 10px; left: 12px; display: flex; gap: 3px;
+      background: rgba(15, 21, 35, 0.88); backdrop-filter: blur(8px);
+      border: 1px solid var(--border-subtle); padding: 3px; border-radius: 6px; z-index: 10;
+    }
+    .cam-btn {
+      background: transparent; border: none; color: var(--text-secondary);
+      font-family: var(--font-mono); font-size: 11px; padding: 4px 8px;
+      border-radius: 4px; cursor: pointer; transition: all 0.15s ease;
+    }
+    .cam-btn:hover, .cam-btn.active { background: var(--bg-hover); color: var(--sky); }
+
+    .hud-br {
+      position: absolute; bottom: 12px; right: 12px; font-size: 11px; color: var(--text-muted);
+      background: rgba(15, 21, 35, 0.78); border: 1px solid var(--border-subtle);
+      padding: 4px 10px; border-radius: 999px; pointer-events: none;
+    }
+
+    /* RIGHT INSPECTOR */
+    .stage-hero {
+      background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--sky); border-radius: 7px; padding: 11px 12px;
+    }
+    .stage-hero-tag { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sky); margin-bottom: 4px; }
+    .stage-hero h3 { font-size: 13px; color: var(--text-primary); margin-bottom: 6px; }
+    .stage-hero p { font-size: 11.5px; line-height: 1.55; color: var(--text-secondary); }
+
+    .prop-list { display: flex; flex-direction: column; gap: 6px; }
+    .prop-row {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: var(--text-secondary); padding-bottom: 5px;
+      border-bottom: 1px dashed rgba(148,163,184,0.1);
+    }
+    .prop-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .text-sky { color: var(--sky); }
+    .text-amber { color: var(--amber); }
+    .text-emerald { color: var(--emerald); }
+    .text-red { color: var(--red); }
+
+    .s-status { font-family: var(--font-mono); font-size: 10px; padding: 2px 6px; border-radius: 4px; background: var(--bg-elevated); color: var(--text-muted); }
+    .s-status.installed { background: var(--emerald-soft); color: var(--emerald); }
+    .s-status.critical { background: var(--red-soft); color: #f87171; }
+
+    .buckling-alert {
+      margin-top: 10px; padding: 8px 10px; border-radius: 6px; font-size: 11px; line-height: 1.45;
+      background: var(--emerald-soft); border: 1px solid rgba(16,185,129,0.35); color: #6ee7b7;
+    }
+    .buckling-alert.critical {
+      background: var(--red-soft); border-color: rgba(239,68,68,0.55); color: #fca5a5;
+      animation: pulseRed 1.5s infinite;
+    }
+    @keyframes pulseRed {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.3); }
+      50% { box-shadow: 0 0 12px 1px rgba(239,68,68,0.45); }
+    }
+
+    .edu-card { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 10px 11px; margin-bottom: 8px; }
+    .edu-card:last-child { margin-bottom: 0; }
+    .edu-card h4 { font-size: 11.5px; color: var(--amber); margin-bottom: 4px; }
+    .edu-card p { font-size: 11.5px; line-height: 1.5; color: var(--text-secondary); }
+
+    /* STATUS BAR */
+    .statusbar {
+      height: 26px; background: var(--bg-surface); border-top: 1px solid var(--border-subtle);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; font-size: 11px; color: var(--text-muted); flex-shrink: 0;
+    }
+    .status-group { display: flex; align-items: center; gap: 16px; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); display: inline-block; margin-right: 6px; }
+
+    @media (max-width: 1100px) {
+      .workspace { grid-template-columns: 255px 1fr; }
+      .sidebar-right { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+        </div>
+        <div class="brand-title">
+          <span class="brand-name">StructLab</span>
+          <span class="brand-sep">/</span>
+          <span class="project-sub">Animation Studio</span>
+        </div>
+      </div>
+
+      <nav class="anim-switcher" role="tablist">
+        <button class="anim-tab active" data-mod="purlin"><span class="tab-idx">1</span> Purlin Assembly</button>
+        <button class="anim-tab" data-mod="wind"><span class="tab-idx">2</span> 3D Wind Tunnel</button>
+        <button class="anim-tab" data-mod="uplift"><span class="tab-idx">3</span> Uplift &amp; Buckling</button>
+        <button class="anim-tab" data-mod="anchor"><span class="tab-idx">4</span> Foundation Anchors</button>
+      </nav>
+
+      <div>
+        <a href="index.html" class="nav-link-btn">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          Warehouse Designer
+        </a>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="workspace">
+      <!-- LEFT CONTEXTUAL CONTROLS -->
+      <aside class="sidebar sidebar-left">
+        <!-- MODULE 1 CONTROLS: PURLIN ASSEMBLY -->
+        <div id="ctrl-purlin">
+          <div class="section">
+            <div class="section-title">
+              <span>Erection Sequence</span>
+              <span class="mono" id="step-counter">Stage 5 / 5</span>
+            </div>
+            <div class="stepper">
+              <button class="step-item done" data-step="1"><span class="step-num">1</span><span><span class="step-label">Truss Chord &amp; Welded Clip</span><span class="step-sub">HSS 6&times;4 + 1/4" shop cleat</span></span></button>
+              <button class="step-item done" data-step="2"><span class="step-num">2</span><span><span class="step-label">Bay 1 Purlin A Seated</span><span class="step-sub">9.5" Z-profile aligned to holes</span></span></button>
+              <button class="step-item done" data-step="3"><span class="step-num">3</span><span><span class="step-label">Bay 2 Purlin B Nesting Lap</span><span class="step-sub">3'-6" spoon-fit overlap</span></span></button>
+              <button class="step-item done" data-step="4"><span class="step-num">4</span><span><span class="step-label">A325 Bolt Sandwich</span><span class="step-sub">5/8" hex bolts clamp 3 layers</span></span></button>
+              <button class="step-item active" data-step="5"><span class="step-num">5</span><span><span class="step-label">R-Panel Roof &amp; Tek Screws</span><span class="step-sub">#12 screws + black EPDM seals</span></span></button>
+            </div>
+            <div class="playback-row">
+              <button class="btn-primary" id="btn-play">Play Assembly</button>
+              <button class="btn-secondary" id="btn-prev">&lsaquo;</button>
+              <button class="btn-secondary" id="btn-next">&rsaquo;</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>Explode &amp; Overlap</span></div>
+            <div class="control-group">
+              <div class="control-head"><label for="slider-explode">Explode / Assemble</label><span class="val-badge amber" id="val-explode">0%</span></div>
+              <input type="range" id="slider-explode" class="amber-range" min="0" max="100" value="0">
+            </div>
+            <div class="control-group">
+              <div class="control-head"><label for="slider-lap">Lap Overlap Length</label><span class="val-badge" id="val-lap">3.5 ft</span></div>
+              <input type="range" id="slider-lap" min="2.0" max="4.5" step="0.5" value="3.5">
+            </div>
+            <label class="toggle-row"><span>R-Panel Roof Sheeting</span><input type="checkbox" id="vis-roof" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>Tek Screws &amp; EPDM</span><input type="checkbox" id="vis-screws" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>A325 Structural Bolts</span><input type="checkbox" id="vis-bolts" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>Shop Fillet Welds</span><input type="checkbox" id="vis-welds" checked><span class="switch"></span></label>
+          </div>
+        </div>
+
+        <!-- SHARED STORM / WIND CONTROLS (Modules 2, 3, 4) -->
+        <div id="ctrl-storm" class="hidden">
+          <div class="section">
+            <div class="section-title">
+              <span>Storm Intensity (ASCE 7)</span>
+              <span class="val-badge" id="val-wind">112 mph</span>
+            </div>
+            <div class="control-group">
+              <input type="range" id="slider-wind" min="0" max="150" step="1" value="112">
+              <div class="segmented" id="wind-presets">
+                <button type="button" class="seg-btn" data-val="0">0 Calm</button>
+                <button type="button" class="seg-btn" data-val="55">55 Bal</button>
+                <button type="button" class="seg-btn active" data-val="112">112 Cat3</button>
+                <button type="button" class="seg-btn" data-val="140">140 Ext</button>
+              </div>
+            </div>
+            <div class="control-group">
+              <div class="control-head"><label>Exposure Category</label><span class="mono" id="val-exp">Exp C</span></div>
+              <div class="segmented" id="exp-presets">
+                <button type="button" class="seg-btn" data-val="B">B Urban</button>
+                <button type="button" class="seg-btn active" data-val="C">C Open</button>
+                <button type="button" class="seg-btn" data-val="D">D Coast</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>Physics Simulation Toggles</span></div>
+            <label class="toggle-row"><span>Wind Streamlines (460 pts)</span><input type="checkbox" id="tog-streamlines" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>Exaggerated Frame Sway (10&times;)</span><input type="checkbox" id="tog-sway" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>Purlin Uplift Bowing</span><input type="checkbox" id="tog-bowing" checked><span class="switch"></span></label>
+            <label class="toggle-row"><span>Install Anti-Sag Straps</span><input type="checkbox" id="tog-straps"><span class="switch"></span></label>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER ANIMATION STAGE -->
+      <main class="center-area">
+        <!-- MODULE 1: Z-PURLIN CONNECTION ASSEMBLY -->
+        <section id="mod-purlin" class="module-view active">
+          <div class="pane">
+            <div id="three-purlin" class="full-canvas"></div>
+            <div class="hud-tl">
+              <div class="hud-pill"><span class="dot dot-sky"></span> Purlin A (Bay 1)</div>
+              <div class="hud-pill"><span class="dot dot-amber"></span> Purlin B (Bay 2 Lap)</div>
+              <div class="hud-pill"><span class="dot dot-emerald"></span> 5/8" A325 Bolts</div>
+              <div class="hud-pill"><span class="dot dot-slate"></span> Welded Purlin Clip</div>
+            </div>
+            <div class="hud-bl">
+              <button class="cam-btn active" data-pcam="iso">Isometric</button>
+              <button class="cam-btn" data-pcam="profile">Profile</button>
+              <button class="cam-btn" data-pcam="elevation">Web Lap</button>
+              <button class="cam-btn" data-pcam="top">Top</button>
+            </div>
+            <div class="hud-br">Orbit: Left Drag &bull; Pan: Right Drag &bull; Zoom: Scroll</div>
+          </div>
+          <div class="pane pane-2d">
+            <canvas id="canvas-purlin-2d" class="full-canvas"></canvas>
+            <div class="hud-tl"><div class="hud-pill">Synchronized 2D Cross-Section Detail</div></div>
+          </div>
+        </section>
+
+        <!-- MODULE 2: 3D WIND TUNNEL & FRAME SWAY -->
+        <section id="mod-wind" class="module-view">
+          <div class="pane">
+            <div id="three-wind" class="full-canvas"></div>
+            <div class="hud-tl">
+              <div class="hud-pill"><span class="dot dot-amber"></span> Windward Wall Push</div>
+              <div class="hud-pill"><span class="dot dot-sky"></span> Roof Separation Suction</div>
+              <div class="hud-pill"><span class="dot dot-red"></span> Zone 3 Corner Vortex</div>
+              <div class="hud-pill"><span class="dot dot-emerald"></span> Active Tension X-Brace</div>
+            </div>
+            <div class="hud-bl">
+              <button class="cam-btn active" data-wcam="iso">Isometric</button>
+              <button class="cam-btn" data-wcam="side">Side Flow</button>
+              <button class="cam-btn" data-wcam="front">Endwall</button>
+              <button class="cam-btn" data-wcam="top">Top Vortex</button>
+            </div>
+            <div class="hud-br">60' &times; 100' &times; 20' Warehouse &bull; Live CFD-Style Particle Flow</div>
+          </div>
+        </section>
+
+        <!-- MODULE 3: PURLIN UPLIFT BOWING & FLANGE BUCKLING + ROOF HEATMAP -->
+        <section id="mod-uplift" class="module-view">
+          <div class="card-pane">
+            <div class="card-pane-head">
+              <span>25' Purlin Deflection &amp; Mid-Span Bottom-Flange Buckling</span>
+              <span class="mono text-sky" id="badge-plf">-47.6 plf</span>
+            </div>
+            <canvas id="canvas-uplift" class="full-canvas"></canvas>
+          </div>
+          <div class="card-pane">
+            <div class="card-pane-head">
+              <span>ASCE 7 Roof Wind Suction Heatmap (Zones 1 / 2 / 3)</span>
+              <span class="mono text-red" id="badge-corner">Corner: -65.8 psf</span>
+            </div>
+            <canvas id="canvas-zones" class="full-canvas"></canvas>
+          </div>
+        </section>
+
+        <!-- MODULE 4: FOUNDATION BASE PLATE & ANCHOR ROD TENSION -->
+        <section id="mod-anchor" class="module-view">
+          <div class="card-pane">
+            <div class="card-pane-head">
+              <span>Windward Column Base Plate &amp; Embedded Anchor Rod Overturning Tension</span>
+              <span class="mono text-amber" id="badge-anchor">Net Uplift / Pier: 4.1 kips</span>
+            </div>
+            <canvas id="canvas-anchor" class="full-canvas"></canvas>
+          </div>
+        </section>
+      </main>
+
+      <!-- RIGHT ENGINEERING INSPECTOR -->
+      <aside class="sidebar sidebar-right">
+        <!-- INSPECTOR FOR MODULE 1 (PURLIN ASSEMBLY) -->
+        <div id="insp-purlin">
+          <div class="section">
+            <div class="section-title"><span>Active Stage Breakdown</span></div>
+            <div class="stage-hero">
+              <div class="stage-hero-tag" id="hero-tag">Stage 5 of 5</div>
+              <h3 id="hero-title">R-Panel Roof &amp; Tek Screws</h3>
+              <p id="hero-desc">Corrugated steel roof panels span over the top flanges. #12 self-drilling Tek screws with black EPDM rubber washers lock the deck down and seal against rain leaks.</p>
+            </div>
+          </div>
+          <div class="section">
+            <div class="section-title"><span>3-Layer Clamp Sandwich</span></div>
+            <div class="prop-list">
+              <div class="prop-row"><span>1/4" Welded Purlin Clip</span><span class="s-status installed" id="st-clip">Welded</span></div>
+              <div class="prop-row"><span>Purlin A Web (Bay 1)</span><span class="s-status installed" id="st-pa">Seated</span></div>
+              <div class="prop-row"><span>Purlin B Web (Bay 2)</span><span class="s-status installed" id="st-pb">Nested</span></div>
+              <div class="prop-row"><span>2&times; 5/8" A325 Hex Bolts</span><span class="s-status installed" id="st-bolt">Clamped</span></div>
+            </div>
+          </div>
+          <div class="section">
+            <div class="section-title"><span>Connection Notes</span></div>
+            <div class="edu-card"><h4>Asymmetric Spoon-Fit Flanges</h4><p>Top flange (3.00") is narrower than bottom flange (3.25"), allowing Bay 2's purlin to nest inside Bay 1 with direct web-to-web contact.</p></div>
+            <div class="edu-card"><h4>3&ndash;4 ft Negative Moment Lap</h4><p>Doubles steel thickness right over the interior truss where continuous-beam negative bending moment (M&minus;) peaks.</p></div>
+            <div class="edu-card"><h4>A325 Bolts &amp; EPDM Washers</h4><p>High-strength ASTM A325 bolts replaced rivets in the 1960s; black EPDM rubber washers under #12 Tek screws seal out water.</p></div>
+          </div>
+        </div>
+
+        <!-- INSPECTOR FOR MODULES 2, 3, 4 (STORM TELEMETRY) -->
+        <div id="insp-storm" class="hidden">
+          <div class="section">
+            <div class="section-title">
+              <span>Live Storm Telemetry</span>
+              <span class="s-status critical" id="tel-status-badge">CRITICAL</span>
+            </div>
+            <div class="prop-list">
+              <div class="prop-row"><span>Lateral Base Shear</span><strong class="mono text-sky" id="tel-shear">38.4 kips</strong></div>
+              <div class="prop-row"><span>Overturning Moment</span><strong class="mono text-amber" id="tel-mot">432 kip-ft</strong></div>
+              <div class="prop-row"><span>Peak Corner Suction</span><strong class="mono text-red" id="tel-corner">-65.8 psf</strong></div>
+              <div class="prop-row"><span>Purlin Net Line Load</span><strong class="mono" id="tel-plf">-47.6 plf</strong></div>
+              <div class="prop-row"><span>#12 Tek Screw Safety</span><strong class="mono text-emerald" id="tel-screw">7.4&times; PASS</strong></div>
+              <div class="prop-row"><span>5/8" A325 Clip Bolts</span><strong class="mono text-emerald" id="tel-bolt">13.4&times; PASS</strong></div>
+            </div>
+            <div class="buckling-alert critical" id="buckling-box">
+              <strong>Flange Buckling Risk:</strong> <span id="buckling-text">CRITICAL — ANTI-SAG STRAPS REQUIRED</span>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title"><span>Physics Insights</span></div>
+            <div class="edu-card" id="storm-insight-1">
+              <h4>How 112 mph Wind Attacks</h4>
+              <p>Air slams the windward wall (positive push) and shoots up over the eave like an airplane wing, generating intense upward roof suction and spiraling Zone 3 corner vortices.</p>
+            </div>
+            <div class="edu-card" id="storm-insight-2">
+              <h4>Why Forces Reverse at ~55 mph</h4>
+              <p>At 0 mph, gravity pushes down (+127.5 plf). Around 55 mph, wind lift cancels dead weight (~0 plf). At 112 mph, net suction bows purlins upward and squeezes the unbraced bottom flange into compression!</p>
+            </div>
+            <div class="edu-card">
+              <h4>X-Bracing &amp; Concrete Piers</h4>
+              <p>Diagonal steel tension rods carry horizontal wall wind shear down to the concrete piers, while heavy footings + J-hook anchor rods prevent the building from overturning.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- BOTTOM STATUS BAR -->
+    <footer class="statusbar">
+      <div class="status-group">
+        <span><span class="status-dot"></span> Animation Studio Active</span>
+        <span class="mono" id="status-module-label">Module 1: Z-Purlin &amp; Clip Assembly</span>
+      </div>
+      <div class="status-group">
+        <span class="mono">60' &times; 100' &times; 20' Warehouse &bull; ASCE 7 / AISI S100 / AISC 360</span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    // CENTRAL STATE
+    // =========================================================================
+    const state = {
+      activeMod: 'purlin', // 'purlin' | 'wind' | 'uplift' | 'anchor'
+      // Module 1 (Purlin Assembly)
+      step: 5,
+      explodeTarget: 0,
+      explodeCurrent: 0,
+      lapFeet: 3.5,
+      playing: false,
+      playTimer: null,
+      vis: { roof: true, screws: true, bolts: true, welds: true },
+      // Modules 2-4 (Storm & Aerodynamics)
+      windSpeed: 112,
+      exposure: 'C',
+      streamlines: true,
+      sway: true,
+      bowing: true,
+      straps: false
+    };
+
+    const anim = { clip: 1, purlinA: 1, purlinB: 1, bolts: 1, roof: 1 };
+
+    const STAGES = {
+      1: { tag: 'Stage 1 of 5', title: 'Truss Top Chord & Shop-Welded Clip', desc: 'A 1/4" thick steel angle clip with pre-punched bolt holes is shop-welded onto the HSS 6×4 primary truss top chord at every 5-foot node.' },
+      2: { tag: 'Stage 2 of 5', title: 'Bay 1 Purlin A Seated Against Clip', desc: 'Ironworkers seat Purlin A from Bay 1 flush against the vertical clip leg, aligning its pre-punched web holes.' },
+      3: { tag: 'Stage 3 of 5', title: 'Bay 2 Purlin B Slides In & Nests', desc: 'Asymmetric flanges (3.00" vs 3.25") allow Purlin B to slide inside Purlin A like stacked spoons for a 3.5-ft continuous lap.' },
+      4: { tag: 'Stage 4 of 5', title: 'A325 Bolts Clamp the 3-Layer Sandwich', desc: 'Two 5/8" ASTM A325 hex bolts clamp [Purlin A Web] + [Purlin B Web] + [Welded Clip] together with washers and heavy hex nuts.' },
+      5: { tag: 'Stage 5 of 5', title: 'R-Panel Roof Sheeting & Tek Screws', desc: 'Corrugated steel roof panels span the top flanges, locked down with #12 self-drilling Tek screws and watertight black EPDM rubber washers.' }
+    };
+
+    function getAero() {
+      const V = state.windSpeed;
+      const Kz = state.exposure === 'B' ? 0.70 : (state.exposure === 'D' ? 1.08 : 0.90);
+      const qz = 0.00256 * Kz * 1.0 * 0.85 * V * V;
+      const pZone1 = -0.9 * qz, pZone2 = -1.7 * qz, pZone3 = -2.8 * qz;
+      const Dp = 5.5, Lr = 20.0;
+      const gravityPsf = Dp + Lr;
+      const upliftPsf = 0.6 * Dp + 0.6 * pZone1;
+      const blend = Math.min(1, V / 35);
+      const netPlf = ((1 - blend) * gravityPsf + blend * upliftPsf) * 5.0;
+
+      const lateralPsf = 0.85 * 1.3 * qz;
+      const baseShear = (lateralPsf * (100 * 22.5)) / 1000;
+      const overturning = baseShear * (22.5 * 0.55);
+      const anchorUplift = Math.max(0, overturning / (5 * 60) + (Math.max(0, -upliftPsf) * 25 * 30) / 1000);
+
+      const screwSF = netPlf < 0 ? 350 / Math.max(0.1, -netPlf) : 99;
+      const boltSF = netPlf < 0 ? 16000 / Math.max(0.1, -netPlf * 25) : 99;
+      const isUp = netPlf < -2.0;
+      const critical = isUp && !state.straps;
+      return { V, qz, pZone1, pZone2, pZone3, netPlf, baseShear, overturning, anchorUplift, screwSF, boltSF, isUp, critical };
+    }
+
+    // =========================================================================
+    // ENGINE 1: 3D PURLIN-TO-TRUSS CONNECTION (THREE.JS)
+    // =========================================================================
+    let pScene, pCam, pRen, pCtrl, pReady = false;
+    const pParts = { weldMesh: null, purlinA: null, purlinB: null, bolts: null, boltShafts: [], nuts: [], roof: null, screws: null };
+    const DIM = { trussW: 6, trussH: 4, trussLen: 34, clipT: 0.35, clipH: 7.5, clipW: 4, pDepth: 9.5, pThick: 0.14, fTop: 3.0, fBot: 3.25, lip: 0.85, pLen: 38 };
+
+    function makeZShape(d, ft, fb, lp, t) {
+      const s = new THREE.Shape();
+      s.moveTo(-ft, d - lp); s.lineTo(-ft, d); s.lineTo(t, d); s.lineTo(t, t);
+      s.lineTo(fb - t, t); s.lineTo(fb - t, lp); s.lineTo(fb, lp); s.lineTo(fb, 0);
+      s.lineTo(0, 0); s.lineTo(0, d - t); s.lineTo(-ft + t, d - t); s.lineTo(-ft + t, d - lp);
+      s.closePath(); return s;
+    }
+
+    function makeRPanelShape(width, ribH, pitch) {
+      const s = new THREE.Shape(), t = 0.08, pts = [], half = width / 2;
+      let x = -half; pts.push([x, 0]);
+      while (x < half) {
+        const r1 = x + 1.5, r2 = r1 + 0.6, r3 = r2 + 1.2, r4 = r3 + 0.6;
+        if (r4 <= half) pts.push([r1, 0], [r2, ribH], [r3, ribH], [r4, 0]);
+        x += pitch;
+      }
+      pts.push([half, 0]);
+      s.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) s.lineTo(pts[i][0], pts[i][1]);
+      for (let i = pts.length - 1; i >= 0; i--) s.lineTo(pts[i][0], pts[i][1] + t);
+      s.closePath(); return s;
+    }
+
+    function initPurlin3D() {
+      const el = document.getElementById('three-purlin');
+      if (typeof THREE === 'undefined' || !el) return;
+      pScene = new THREE.Scene();
+      pCam = new THREE.PerspectiveCamera(38, (el.clientWidth || 700) / (el.clientHeight || 400), 0.2, 500);
+      pCam.position.set(24, 19, 28);
+      pRen = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      pRen.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      pRen.setSize(el.clientWidth || 700, el.clientHeight || 400);
+      pRen.shadowMap.enabled = true;
+      el.appendChild(pRen.domElement);
+
+      pCtrl = new THREE.OrbitControls(pCam, pRen.domElement);
+      pCtrl.enableDamping = true; pCtrl.dampingFactor = 0.08; pCtrl.target.set(0, 5.5, 0);
+
+      pScene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 0.9));
+      const dl = new THREE.DirectionalLight(0xffffff, 1.05); dl.position.set(28, 42, 30); pScene.add(dl);
+      const rl = new THREE.DirectionalLight(0x38bdf8, 0.45); rl.position.set(-30, 18, -25); pScene.add(rl);
+      const grid = new THREE.GridHelper(90, 30, 0x1e293b, 0x111827); grid.position.y = -DIM.trussH - 0.1; pScene.add(grid);
+
+      const matTruss = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.72 });
+      const matClip = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.78 });
+      const matWeld = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.3, metalness: 0.5, emissive: 0x9a3412, emissiveIntensity: 0.45 });
+      const matPA = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35, metalness: 0.68 });
+      const matPB = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.68 });
+      const matBolt = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.28, metalness: 0.82 });
+      const matW = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.85 });
+      const matRoof = new THREE.MeshPhysicalMaterial({ color: 0x94a3b8, roughness: 0.32, metalness: 0.55, transparent: true, opacity: 0.52, side: THREE.DoubleSide });
+      const matEPDM = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.9, metalness: 0.05 });
+
+      // Truss + Clip
+      const truss = new THREE.Mesh(new THREE.BoxGeometry(DIM.trussW, DIM.trussH, DIM.trussLen), matTruss);
+      truss.position.set(0, -DIM.trussH / 2, 0); pScene.add(truss);
+
+      const clipV = new THREE.Mesh(new THREE.BoxGeometry(DIM.clipW, DIM.clipH, DIM.clipT), matClip);
+      clipV.position.set(0, DIM.clipH / 2, DIM.clipT / 2 + 0.16); pScene.add(clipV);
+      const clipB = new THREE.Mesh(new THREE.BoxGeometry(DIM.clipW, DIM.clipT, 2.6), matClip);
+      clipB.position.set(0, DIM.clipT / 2, 1.45); pScene.add(clipB);
+
+      const holeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
+      [2.6, 5.8].forEach(hy => {
+        const h = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, DIM.clipT + 0.04, 18), holeMat);
+        h.rotation.x = Math.PI / 2; h.position.set(0, hy, DIM.clipT / 2 + 0.16); pScene.add(h);
+      });
+
+      pParts.weldMesh = new THREE.Group();
+      const wg = new THREE.CylinderGeometry(0.18, 0.18, DIM.clipW + 0.1, 12); wg.rotateZ(Math.PI / 2);
+      const w1 = new THREE.Mesh(wg, matWeld); w1.position.set(0, 0.12, 2.75);
+      const w2 = new THREE.Mesh(wg, matWeld); w2.position.set(0, 0.12, 0.12);
+      pParts.weldMesh.add(w1, w2); pScene.add(pParts.weldMesh);
+
+      // Purlin A & B
+      pParts.purlinA = new THREE.Group();
+      const gA = new THREE.ExtrudeGeometry(makeZShape(DIM.pDepth, DIM.fTop, DIM.fBot, DIM.lip, DIM.pThick), { depth: DIM.pLen, bevelEnabled: false });
+      gA.rotateY(Math.PI / 2); pParts.purlinA.add(new THREE.Mesh(gA, matPA)); pScene.add(pParts.purlinA);
+
+      pParts.purlinB = new THREE.Group();
+      const gB = new THREE.ExtrudeGeometry(makeZShape(DIM.pDepth - 0.24, DIM.fTop - 0.2, DIM.fBot - 0.2, DIM.lip - 0.1, DIM.pThick), { depth: DIM.pLen, bevelEnabled: false });
+      gB.rotateY(Math.PI / 2);
+      const mB = new THREE.Mesh(gB, matPB); mB.position.set(0, 0.12, -DIM.pThick - 0.04);
+      pParts.purlinB.add(mB); pScene.add(pParts.purlinB);
+
+      // Bolts
+      pParts.bolts = new THREE.Group();
+      [2.6, 5.8].forEach(hy => {
+        const bu = new THREE.Group();
+        const hd = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.45, 6), matBolt); hd.rotation.x = Math.PI / 2; hd.position.z = -1.1; bu.add(hd);
+        const wf = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.1, 18), matW); wf.rotation.x = Math.PI / 2; wf.position.z = -0.82; bu.add(wf);
+        const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, 2.4, 14), matBolt); sh.rotation.x = Math.PI / 2; sh.position.z = 0.2; bu.add(sh);
+        bu.position.set(0, hy, 0); pParts.bolts.add(bu); pParts.boltShafts.push(bu);
+
+        const nu = new THREE.Group();
+        const wb = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.1, 18), matW); wb.rotation.x = Math.PI / 2; wb.position.z = 0.62; nu.add(wb);
+        const nt = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.48, 6), matBolt); nt.rotation.x = Math.PI / 2; nt.position.z = 0.92; nu.add(nt);
+        nu.position.set(0, hy, 0); pParts.bolts.add(nu); pParts.nuts.push(nu);
+      });
+      pScene.add(pParts.bolts);
+
+      // Roof & Screws
+      pParts.roof = new THREE.Group();
+      const rg = new THREE.ExtrudeGeometry(makeRPanelShape(30, 1.15, 7.5), { depth: 24, bevelEnabled: false });
+      rg.translate(0, 0, -12);
+      const rm = new THREE.Mesh(rg, matRoof); rm.position.set(0, DIM.pDepth + 0.16, 0);
+      pParts.roof.add(rm); pScene.add(pParts.roof);
+
+      pParts.screws = new THREE.Group();
+      [-7.5, 0, 7.5].forEach(sx => {
+        const su = new THREE.Group();
+        const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.24, 6), matW); sh.position.y = 0.32; su.add(sh);
+        const ep = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.44, 0.14, 18), matEPDM); ep.position.y = 0.14; su.add(ep);
+        const ss = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 1.3, 12), matW); ss.position.y = -0.55; su.add(ss);
+        su.position.set(sx, DIM.pDepth + 0.2, 1.45); pParts.screws.add(su);
+      });
+      pScene.add(pParts.screws);
+      pReady = true;
+    }
+
+    function updatePurlin3D() {
+      const lerp = (a, b, f) => a + (b - a) * f;
+      state.explodeCurrent = lerp(state.explodeCurrent, state.explodeTarget, 0.12);
+      anim.purlinA = lerp(anim.purlinA, state.step >= 2 ? 1 : 0, 0.12);
+      anim.purlinB = lerp(anim.purlinB, state.step >= 3 ? 1 : 0, 0.12);
+      anim.bolts = lerp(anim.bolts, state.step >= 4 ? 1 : 0, 0.12);
+      anim.roof = lerp(anim.roof, state.step >= 5 ? 1 : 0, 0.12);
+      if (!pReady) return;
+
+      const ex = state.explodeCurrent;
+      const vLap = Math.min(11, (state.lapFeet * 6) * 0.45);
+      pParts.weldMesh.visible = state.vis.welds;
+      pParts.purlinA.visible = anim.purlinA > 0.02;
+      pParts.purlinA.position.set(-DIM.pLen + vLap + (1 - anim.purlinA) * -18, ex * 2.2, -ex * 3.5);
+      pParts.purlinB.visible = anim.purlinB > 0.02;
+      pParts.purlinB.position.set(-vLap + (1 - anim.purlinB) * 20, ex * 4.5, -ex * 7.8);
+
+      pParts.bolts.visible = anim.bolts > 0.02 && state.vis.bolts;
+      const bS = (1 - anim.bolts) * 10 + ex * 11.5, nS = (1 - anim.bolts) * 8 + ex * 6.5;
+      pParts.boltShafts.forEach(b => { b.position.z = -bS; b.rotation.z = (1 - anim.bolts) * Math.PI * 2; });
+      pParts.nuts.forEach(n => { n.position.z = nS; n.rotation.z = -(1 - anim.bolts) * Math.PI * 2; });
+
+      pParts.roof.visible = anim.roof > 0.02 && state.vis.roof;
+      pParts.roof.position.y = (1 - anim.roof) * 12 + ex * 9.0;
+      pParts.screws.visible = anim.roof > 0.02 && state.vis.screws;
+      pParts.screws.position.y = (1 - anim.roof) * 16 + ex * 13.0;
+    }
+
+    // =========================================================================
+    // ENGINE 2: 3D WIND TUNNEL & WAREHOUSE SWAY (THREE.JS)
+    // =========================================================================
+    let wScene, wCam, wRen, wCtrl, wReady = false;
+    let wSwayGroup, wParticles, wArrows, wTensBraces = [], wSlackBraces = [];
+    const P_COUNT = 460;
+    let wpPos, wpVel, wpPhase;
+
+    function addWBeam(parent, p1, p2, r, mat) {
+      const d = new THREE.Vector3().subVectors(p2, p1), l = d.length();
+      if (l < 0.01) return null;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(r, l, r), mat);
+      m.position.copy(p1).add(p2).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+      parent.add(m); return m;
+    }
+
+    function initWind3D() {
+      const el = document.getElementById('three-wind');
+      if (typeof THREE === 'undefined' || !el) return;
+      wScene = new THREE.Scene();
+      wCam = new THREE.PerspectiveCamera(42, (el.clientWidth || 700) / (el.clientHeight || 500), 0.5, 1000);
+      wCam.position.set(88, 56, 98);
+      wRen = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      wRen.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      wRen.setSize(el.clientWidth || 700, el.clientHeight || 500);
+      el.appendChild(wRen.domElement);
+
+      wCtrl = new THREE.OrbitControls(wCam, wRen.domElement);
+      wCtrl.enableDamping = true; wCtrl.dampingFactor = 0.07; wCtrl.target.set(0, 10, 0);
+
+      wScene.add(new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.9));
+      const dl = new THREE.DirectionalLight(0xffffff, 0.95); dl.position.set(70, 110, 65); wScene.add(dl);
+      const grid = new THREE.GridHelper(240, 48, 0x1e293b, 0x111827); grid.position.y = -0.05; wScene.add(grid);
+
+      // Static Slab
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(104, 0.6, 64), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 }));
+      slab.position.set(0, -0.3, 0); wScene.add(slab);
+
+      // Dynamic Sway Warehouse (60' x 100' x 20', 4 bays @ 25')
+      wSwayGroup = new THREE.Group();
+      const matInt = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35, metalness: 0.65 });
+      const matEnd = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.65 });
+      const matPur = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.7 });
+      const matTens = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.3, metalness: 0.5, emissive: 0x059669, emissiveIntensity: 0.6 });
+      const matSlack = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.6, transparent: true, opacity: 0.55 });
+      const matRoof = new THREE.MeshPhysicalMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false });
+
+      const fXs = [-50, -25, 0, 25, 50];
+      fXs.forEach((x, idx) => {
+        const mat = (idx === 0 || idx === 4) ? matEnd : matInt;
+        addWBeam(wSwayGroup, new THREE.Vector3(x, 0, -30), new THREE.Vector3(x, 22.5, -30), 0.9, mat);
+        addWBeam(wSwayGroup, new THREE.Vector3(x, 0, 30), new THREE.Vector3(x, 22.5, 30), 0.9, mat);
+        addWBeam(wSwayGroup, new THREE.Vector3(x, 20, -30), new THREE.Vector3(x, 20, 30), 0.55, mat);
+        addWBeam(wSwayGroup, new THREE.Vector3(x, 22.5, -30), new THREE.Vector3(x, 25, 0), 0.55, mat);
+        addWBeam(wSwayGroup, new THREE.Vector3(x, 25, 0), new THREE.Vector3(x, 22.5, 30), 0.55, mat);
+        for (let z = -25; z <= 25; z += 5) {
+          const topY = 25 - (Math.abs(z) / 30) * 2.5;
+          addWBeam(wSwayGroup, new THREE.Vector3(x, 20, z), new THREE.Vector3(x, topY, z), 0.25, mat);
+        }
+      });
+      for (let z = -30; z <= 30; z += 5) {
+        const topY = 25 - (Math.abs(z) / 30) * 2.5 + 0.6;
+        const p = new THREE.Mesh(new THREE.BoxGeometry(101, 0.7, 0.35), matPur);
+        p.position.set(0, topY, z); wSwayGroup.add(p);
+      }
+      // X-Bracing in Bay 1 & Bay 4
+      [0, 3].forEach(b => {
+        const x1 = fXs[b], x2 = fXs[b + 1];
+        [-30, 30].forEach(z => {
+          wTensBraces.push(addWBeam(wSwayGroup, new THREE.Vector3(x1, 0.5, z), new THREE.Vector3(x2, 20, z), 0.24, matTens.clone()));
+          wSlackBraces.push(addWBeam(wSwayGroup, new THREE.Vector3(x2, 0.5, z), new THREE.Vector3(x1, 20, z), 0.16, matSlack.clone()));
+        });
+      });
+      // Translucent Roof
+      const sl = Math.hypot(30, 2.5) + 1, ang = Math.atan2(2.5, 30);
+      const rL = new THREE.Mesh(new THREE.PlaneGeometry(102, sl), matRoof);
+      rL.position.set(0, 24.6, -15); rL.rotation.x = -Math.PI / 2 - ang; wSwayGroup.add(rL);
+      const rR = new THREE.Mesh(new THREE.PlaneGeometry(102, sl), matRoof);
+      rR.position.set(0, 24.6, 15); rR.rotation.x = -Math.PI / 2 + ang; wSwayGroup.add(rR);
+      wScene.add(wSwayGroup);
+
+      // 3D Uplift Arrows
+      wArrows = new THREE.Group();
+      const aSky = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75 });
+      const aRed = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.88 });
+      for (let ix = -1; ix <= 1; ix++) for (let iz = -1; iz <= 1; iz++) {
+        const g = new THREE.Group(), c = (ix !== 0 && iz !== 0) ? aRed : aSky;
+        const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 5, 8), c); sh.position.y = 2.5;
+        const cn = new THREE.Mesh(new THREE.ConeGeometry(0.8, 2.1, 10), c); cn.position.y = 5.6;
+        g.add(sh, cn); g.position.set(ix * 38, 26.5, iz * 22); wArrows.add(g);
+      }
+      wScene.add(wArrows);
+
+      // 460 Wind Particles
+      wpPos = new Float32Array(P_COUNT * 3); wpVel = new Float32Array(P_COUNT); wpPhase = new Float32Array(P_COUNT);
+      const cols = new Float32Array(P_COUNT * 3);
+      for (let i = 0; i < P_COUNT; i++) {
+        resetWP(i, true);
+        cols[i * 3] = 0.22; cols[i * 3 + 1] = 0.74; cols[i * 3 + 2] = 0.97;
+      }
+      const bg = new THREE.BufferGeometry();
+      bg.setAttribute('position', new THREE.BufferAttribute(wpPos, 3));
+      bg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      wParticles = new THREE.Points(bg, new THREE.PointsMaterial({ size: 1.75, vertexColors: true, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false }));
+      wScene.add(wParticles);
+      wReady = true;
+    }
+
+    function resetWP(i, rndZ) {
+      wpPos[i * 3] = (Math.random() * 2 - 1) * 62;
+      wpPos[i * 3 + 1] = 2 + Math.random() * 34;
+      wpPos[i * 3 + 2] = rndZ ? -95 + Math.random() * 190 : -85 - Math.random() * 25;
+      wpVel[i] = 0.8 + Math.random() * 0.55;
+      wpPhase[i] = Math.random() * Math.PI * 2;
+    }
+
+    function updateWind3D(dt, t) {
+      if (!wReady) return;
+      const aero = getAero();
+      if (state.sway && state.windSpeed > 5) {
+        const gust = 1 + 0.16 * Math.sin(t * 3.8) + 0.08 * Math.sin(t * 7.2);
+        wSwayGroup.rotation.x = Math.min(0.068, 0.028 * Math.pow(state.windSpeed / 112, 2) * gust);
+      } else {
+        wSwayGroup.rotation.x *= 0.85;
+      }
+      const wn = Math.min(1, state.windSpeed / 112);
+      wTensBraces.forEach(m => { if (m) m.material.emissiveIntensity = 0.15 + wn * 0.95 * (0.85 + 0.15 * Math.sin(t * 6)); });
+      wArrows.visible = state.streamlines && aero.isUp;
+      if (wArrows.visible) wArrows.position.y = Math.sin(t * 4.5) * 1.1;
+
+      wParticles.visible = state.streamlines && state.windSpeed > 5;
+      if (!wParticles.visible) return;
+      const pos = wParticles.geometry.attributes.position.array;
+      const col = wParticles.geometry.attributes.color.array;
+      const spd = (state.windSpeed / 112) * 1.45;
+
+      for (let i = 0; i < P_COUNT; i++) {
+        let x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+        const dz = wpVel[i] * spd * dt * 60;
+        const inX = Math.abs(x) <= 54;
+        const corner = Math.abs(Math.abs(x) - 50) < 10 && z > -35 && z < 35;
+
+        if (inX && z > -48 && z < -28 && y < 24) {
+          z += dz * 0.45; y += dz * 0.95;
+          col[i * 3] = 0.96; col[i * 3 + 1] = 0.62; col[i * 3 + 2] = 0.04;
+        } else if (inX && z >= -30 && z <= 30) {
+          const ry = 25 - (Math.abs(z) / 30) * 2.5;
+          z += dz * 1.45;
+          if (y < ry + 9) y = Math.max(y + dz * 0.18, ry + 1.8 + Math.sin(t * 6 + wpPhase[i]) * 1.6);
+          if (corner) {
+            x += Math.cos(t * 9 + wpPhase[i]) * 0.55 * spd;
+            y += Math.sin(t * 9 + wpPhase[i]) * 0.55 * spd + 0.12;
+            col[i * 3] = 0.94; col[i * 3 + 1] = 0.27; col[i * 3 + 2] = 0.27;
+          } else {
+            col[i * 3] = 0.22; col[i * 3 + 1] = 0.74; col[i * 3 + 2] = 0.97;
+          }
+        } else {
+          z += dz;
+          col[i * 3] = 0.22; col[i * 3 + 1] = 0.74; col[i * 3 + 2] = 0.97;
+        }
+        if (z > 75 || y > 58) resetWP(i, false);
+        else { pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z; }
+      }
+      wParticles.geometry.attributes.position.needsUpdate = true;
+      wParticles.geometry.attributes.color.needsUpdate = true;
+    }
+
+    // =========================================================================
+    // 2D HIGH-DPI CANVASES (PURLIN SECTION, UPLIFT, HEATMAP, ANCHOR)
+    // =========================================================================
+    function prep2D(id) {
+      const c = document.getElementById(id);
+      if (!c) return null;
+      const r = c.getBoundingClientRect();
+      const w = Math.floor(r.width), h = Math.floor(r.height);
+      if (w < 10 || h < 10) return null;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (c.width !== Math.floor(w * dpr) || c.height !== Math.floor(h * dpr)) {
+        c.width = Math.floor(w * dpr); c.height = Math.floor(h * dpr);
+      }
+      const ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      return { ctx, w, h };
+    }
+
+    function drawPurlin2D() {
+      const p = prep2D('canvas-purlin-2d'); if (!p) return;
+      const { ctx, w, h } = p;
+      const ex = state.explodeCurrent, sc = Math.min(w / 42, h / 19);
+      const cx = w * 0.46, baseY = h * 0.78;
+
+      ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+      ctx.fillRect(cx - 7 * sc, baseY, 14 * sc, 3.2 * sc); ctx.strokeRect(cx - 7 * sc, baseY, 14 * sc, 3.2 * sc);
+      ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('PRIMARY TRUSS TOP CHORD (HSS 6×4)', cx, baseY + 2 * sc);
+
+      const clipX = cx + 0.4 * sc + ex * 1.4 * sc, clipH = 7.2 * sc;
+      ctx.fillStyle = '#475569'; ctx.strokeStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.moveTo(clipX, baseY); ctx.lineTo(clipX, baseY - clipH); ctx.lineTo(clipX + 0.55 * sc, baseY - clipH);
+      ctx.lineTo(clipX + 0.55 * sc, baseY - 0.55 * sc); ctx.lineTo(clipX + 2.8 * sc, baseY - 0.55 * sc); ctx.lineTo(clipX + 2.8 * sc, baseY);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      if (state.vis.welds) {
+        ctx.fillStyle = '#f97316';
+        ctx.beginPath(); ctx.moveTo(clipX + 2.8 * sc, baseY); ctx.lineTo(clipX + 3.4 * sc, baseY); ctx.lineTo(clipX + 2.8 * sc, baseY - 0.6 * sc); ctx.closePath(); ctx.fill();
+      }
+
+      function z2D(xW, yB, dI, fTI, fBI, col) {
+        const d = dI * sc, ft = fTI * sc, fb = fBI * sc, lp = 0.85 * sc;
+        ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = Math.max(3, 0.26 * sc); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.beginPath(); ctx.moveTo(xW - ft, yB - d + lp); ctx.lineTo(xW - ft, yB - d); ctx.lineTo(xW, yB - d);
+        ctx.lineTo(xW, yB); ctx.lineTo(xW + fb, yB); ctx.lineTo(xW + fb, yB - lp); ctx.stroke(); ctx.restore();
+      }
+      const pAX = cx - 0.1 * sc - ex * 0.6 * sc, pAY = baseY - 0.15 * sc - ex * 0.5 * sc;
+      if (anim.purlinA > 0.05) { ctx.globalAlpha = anim.purlinA; z2D(pAX, pAY, 9.5, 3.0, 3.25, '#38bdf8'); ctx.globalAlpha = 1; }
+      const pBX = cx - 0.48 * sc - ex * 3.0 * sc, pBY = baseY - 0.45 * sc - ex * 1.1 * sc;
+      if (anim.purlinB > 0.05) { ctx.globalAlpha = anim.purlinB; z2D(pBX, pBY, 8.95, 2.75, 2.95, '#f59e0b'); ctx.globalAlpha = 1; }
+
+      if (anim.bolts > 0.05 && state.vis.bolts) {
+        ctx.globalAlpha = anim.bolts;
+        [2.6, 5.6].forEach(hy => {
+          const by = baseY - hy * sc - ex * 0.6 * sc, bL = pBX - 1.4 * sc - ex * 2.2 * sc, bR = clipX + 1.6 * sc + ex * 1.6 * sc;
+          ctx.strokeStyle = '#10b981'; ctx.lineWidth = Math.max(2.5, 0.35 * sc);
+          ctx.beginPath(); ctx.moveTo(bL, by); ctx.lineTo(bR, by); ctx.stroke();
+          ctx.fillStyle = '#10b981'; ctx.fillRect(bL - 0.5 * sc, by - 0.45 * sc, 0.6 * sc, 0.9 * sc); ctx.fillRect(bR - 0.1 * sc, by - 0.45 * sc, 0.6 * sc, 0.9 * sc);
+        });
+        ctx.globalAlpha = 1;
+      }
+
+      const roofY = baseY - 9.85 * sc - ex * 2.3 * sc;
+      if (anim.roof > 0.05 && state.vis.roof) {
+        ctx.globalAlpha = anim.roof; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(cx - 12 * sc, roofY); ctx.lineTo(cx + 12 * sc, roofY); ctx.stroke();
+        if (state.vis.screws) {
+          const sx = pAX - 1.5 * sc, sy = roofY - ex * 0.9 * sc;
+          ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(sx, sy - 0.7 * sc); ctx.lineTo(sx, sy + 1.1 * sc); ctx.stroke();
+          ctx.fillStyle = '#000'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1;
+          ctx.fillRect(sx - 0.45 * sc, sy - 0.25 * sc, 0.9 * sc, 0.25 * sc); ctx.strokeRect(sx - 0.45 * sc, sy - 0.25 * sc, 0.9 * sc, 0.25 * sc);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function drawUplift(t) {
+      const p = prep2D('canvas-uplift'); if (!p) return;
+      const { ctx, w, h } = p; const aero = getAero();
+      const splitX = w * 0.62, cy = h * 0.54;
+      ctx.strokeStyle = 'rgba(148,163,184,0.16)'; ctx.beginPath(); ctx.moveTo(splitX, 12); ctx.lineTo(splitX, h - 12); ctx.stroke();
+
+      const x1 = 44, x2 = splitX - 34, spanPx = x2 - x1;
+      const gust = 1 + 0.08 * Math.sin(t * 5.2);
+      const defl = state.bowing ? Math.max(-42, Math.min(42, (aero.netPlf / 100) * 36 * gust)) : 0;
+
+      [x1, x2].forEach((sx, idx) => {
+        ctx.fillStyle = '#334155'; ctx.beginPath(); ctx.moveTo(sx, cy + 4); ctx.lineTo(sx - 10, cy + 22); ctx.lineTo(sx + 10, cy + 22); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#94a3b8'; ctx.font = '500 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(`Frame ${idx + 2}`, sx, cy + 36);
+      });
+
+      ctx.strokeStyle = 'rgba(148,163,184,0.25)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(x1, cy); ctx.lineTo(x2, cy); ctx.stroke(); ctx.setLineDash([]);
+      const isUp = aero.netPlf < -2;
+      ctx.strokeStyle = isUp ? (state.straps ? '#10b981' : '#f59e0b') : '#38bdf8'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(x1, cy); ctx.quadraticCurveTo((x1 + x2) / 2, cy + defl * 1.8, x2, cy); ctx.stroke();
+
+      if (Math.abs(aero.netPlf) > 3) {
+        ctx.strokeStyle = isUp ? '#38bdf8' : '#ef4444'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1.5;
+        for (let i = 1; i < 8; i++) {
+          const f = i / 8, ax = x1 + f * spanPx, ay = cy + 4 * f * (1 - f) * defl * 0.9, len = Math.min(34, 12 + Math.abs(aero.netPlf) * 0.2);
+          ctx.beginPath();
+          if (isUp) { ctx.moveTo(ax, ay - 6); ctx.lineTo(ax, ay - 6 - len); ctx.stroke(); ctx.beginPath(); ctx.moveTo(ax, ay - 6 - len); ctx.lineTo(ax - 4, ay - len); ctx.lineTo(ax + 4, ay - len); }
+          else { ctx.moveTo(ax, ay - 6 - len); ctx.lineTo(ax, ay - 6); ctx.stroke(); ctx.beginPath(); ctx.moveTo(ax, ay - 6); ctx.lineTo(ax - 4, ay - 12); ctx.lineTo(ax + 4, ay - 12); }
+          ctx.closePath(); ctx.fill();
+        }
+      }
+
+      if (state.straps) {
+        const mx = (x1 + x2) / 2;
+        ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(mx, cy + defl * 0.9 - 16); ctx.lineTo(mx, cy + defl * 0.9 + 16); ctx.stroke();
+        ctx.fillStyle = '#10b981'; ctx.font = '600 10px "Inter", sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Anti-Sag Brace Active', mx, cy + defl * 0.9 + 30);
+      }
+
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '600 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(aero.netPlf > 3 ? `GRAVITY SAG (+${aero.netPlf.toFixed(1)} plf)` : aero.netPlf < -3 ? `UPLIFT BOWING (${aero.netPlf.toFixed(1)} plf)` : 'NEUTRAL BALANCE (~0 plf)', (x1 + x2) / 2, h - 14);
+
+      // Right Inset: Bottom Flange Buckling Cross-Section
+      const ix = splitX + (w - splitX) / 2, iy = h * 0.50, zH = Math.min(86, h * 0.42), fW = 26;
+      ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(ix - 48, iy - zH / 2 - 5); ctx.lineTo(ix + 48, iy - zH / 2 - 5); ctx.stroke();
+
+      const buck = (isUp && !state.straps && state.bowing) ? Math.min(26, Math.abs(aero.netPlf) * 0.26) * (0.85 + 0.15 * Math.sin(t * 7)) : 0;
+      ctx.strokeStyle = buck > 2 ? '#ef4444' : (state.straps && isUp ? '#10b981' : '#38bdf8');
+      ctx.lineWidth = 4.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.moveTo(ix - fW, iy - zH / 2); ctx.lineTo(ix, iy - zH / 2);
+      ctx.quadraticCurveTo(ix + buck * 0.5, iy, ix + buck, iy + zH / 2); ctx.lineTo(ix + buck + fW, iy + zH / 2); ctx.stroke();
+
+      if (state.straps) {
+        ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2; ctx.setLineDash([4, 2]);
+        ctx.beginPath(); ctx.moveTo(ix + fW * 0.6, iy + zH / 2); ctx.lineTo(ix + 38, iy - zH / 2 - 5); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.fillStyle = buck > 2 ? '#f87171' : '#34d399'; ctx.font = '700 10.5px "Inter", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(buck > 2 ? 'BOTTOM FLANGE BUCKLING!' : (isUp ? 'ANTI-SAG STRAP LOCKED' : 'TOP FLANGE BRACED BY DECK'), ix, h - 14);
+    }
+
+    function drawZones(t) {
+      const p = prep2D('canvas-zones'); if (!p) return;
+      const { ctx, w, h } = p; const aero = getAero();
+      const sc = Math.min((w - 60) / 100, (h - 56) / 60), rw = 100 * sc, rh = 60 * sc, ox = (w - rw) / 2, oy = (h - rh) / 2 - 6;
+      const aPx = Math.max(16, 6 * sc), vf = Math.min(1, state.windSpeed / 120);
+
+      ctx.fillStyle = `rgba(56,189,248,${0.12 + vf * 0.28})`; ctx.fillRect(ox, oy, rw, rh);
+      ctx.fillStyle = `rgba(245,158,11,${0.16 + vf * 0.36})`;
+      ctx.fillRect(ox, oy, rw, aPx); ctx.fillRect(ox, oy + rh - aPx, rw, aPx);
+      ctx.fillRect(ox, oy + aPx, aPx, rh - aPx * 2); ctx.fillRect(ox + rw - aPx, oy + aPx, aPx, rh - aPx * 2);
+
+      const pulse = 0.85 + 0.15 * Math.sin(t * 6);
+      ctx.fillStyle = `rgba(239,68,68,${(0.22 + vf * 0.58) * pulse})`;
+      [[ox, oy], [ox + rw - aPx, oy], [ox, oy + rh - aPx], [ox + rw - aPx, oy + rh - aPx]].forEach(([x, y]) => ctx.fillRect(x, y, aPx, aPx));
+
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5; ctx.strokeRect(ox, oy, rw, rh);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#e0f2fe'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText(`ZONE 1 (FIELD): ${aero.pZone1.toFixed(1)} psf`, ox + rw / 2, oy + rh / 2);
+      ctx.fillStyle = '#fde68a'; ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillText(`ZONE 2 (EAVE EDGE): ${aero.pZone2.toFixed(1)} psf`, ox + rw / 2, oy + aPx / 2);
+      ctx.fillStyle = '#fca5a5'; ctx.fillText(`Zone 3 Corner Vortex (a = 6.0'): ${aero.pZone3.toFixed(1)} psf`, w / 2, h - 12);
+    }
+
+    function drawAnchor(t) {
+      const p = prep2D('canvas-anchor'); if (!p) return;
+      const { ctx, w, h } = p; const aero = getAero();
+      const cx = w * 0.38, gradeY = h * 0.56;
+      const upN = Math.min(1, aero.anchorUplift / 8), gap = upN * 8 * (0.9 + 0.1 * Math.sin(t * 5));
+
+      ctx.fillStyle = 'rgba(30,41,59,0.45)'; ctx.fillRect(0, gradeY, w, h - gradeY);
+      ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(0, gradeY); ctx.lineTo(w, gradeY); ctx.stroke();
+
+      ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+      ctx.fillRect(cx - 75, gradeY - 8, 150, 56); ctx.strokeRect(cx - 75, gradeY - 8, 150, 56);
+      ctx.fillRect(cx - 165, gradeY + 48, 330, 54); ctx.strokeRect(cx - 165, gradeY + 48, 330, 54);
+
+      if (aero.anchorUplift > 0.3) {
+        const rp = (t * 1.4) % 1;
+        [-45, 45].forEach(bx => {
+          for (let r = 0; r < 2; r++) {
+            const pr = (rp + r * 0.5) % 1, rad = 10 + pr * 56 * upN;
+            ctx.strokeStyle = `rgba(239,68,68,${(1 - pr) * 0.7 * upN})`; ctx.lineWidth = 2.2;
+            ctx.beginPath(); ctx.arc(cx + bx, gradeY + 62, rad, 0, Math.PI * 2); ctx.stroke();
+          }
+        });
+      }
+
+      [-45, 45].forEach(bx => {
+        const ax = cx + bx;
+        ctx.strokeStyle = aero.anchorUplift > 0.5 ? '#ef4444' : '#10b981'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(ax, gradeY - 30 - gap); ctx.lineTo(ax, gradeY + 78); ctx.lineTo(ax + (bx < 0 ? -18 : 18), gradeY + 78); ctx.stroke();
+        ctx.fillStyle = '#e2e8f0'; ctx.fillRect(ax - 9, gradeY - 30 - gap, 18, 9);
+      });
+
+      ctx.fillStyle = '#64748b'; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5;
+      ctx.fillRect(cx - 64, gradeY - 21 - gap, 128, 12); ctx.strokeRect(cx - 64, gradeY - 21 - gap, 128, 12);
+
+      ctx.fillStyle = '#38bdf8'; ctx.fillRect(cx - 28, 30 - gap, 56, gradeY - 51);
+      ctx.strokeStyle = '#0f172a'; ctx.strokeRect(cx - 28, 30 - gap, 56, gradeY - 51);
+
+      if (aero.anchorUplift > 0.2) {
+        ctx.strokeStyle = '#f59e0b'; ctx.fillStyle = '#f59e0b'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(cx, gradeY - 40 - gap); ctx.lineTo(cx, 44 - gap); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx, 44 - gap); ctx.lineTo(cx - 8, 58 - gap); ctx.lineTo(cx + 8, 58 - gap); ctx.closePath(); ctx.fill();
+      }
+
+      const rx = cx + 195;
+      ctx.textAlign = 'left'; ctx.fillStyle = '#f1f5f9'; ctx.font = '700 14px "Inter", sans-serif';
+      ctx.fillText('Overturning & Uplift Resistance', rx, gradeY - 95);
+      ctx.fillStyle = '#94a3b8'; ctx.font = '500 12px "JetBrains Mono", monospace';
+      ctx.fillText(`Wind Speed (V):       ${state.windSpeed} mph`, rx, gradeY - 62);
+      ctx.fillText(`Base Shear (V_base):  ${aero.baseShear.toFixed(1)} kips`, rx, gradeY - 38);
+      ctx.fillText(`Overturning (M_ot):   ${aero.overturning.toFixed(0)} kip-ft`, rx, gradeY - 14);
+      ctx.fillStyle = aero.anchorUplift > 0.5 ? '#fca5a5' : '#6ee7b7';
+      ctx.fillText(`Net Anchor Uplift:    ${aero.anchorUplift.toFixed(2)} kips / pier`, rx, gradeY + 12);
+      ctx.fillStyle = '#94a3b8'; ctx.font = '400 12px "Inter", sans-serif';
+      ctx.fillText('Heavy concrete spread footings + embedded J-hook', rx, gradeY + 48);
+      ctx.fillText('anchor rods tie the steel frame into the earth.', rx, gradeY + 68);
+    }
+
+    // =========================================================================
+    // MAIN LOOP & UI SYNC
+    // =========================================================================
+    let lastT = performance.now(), elapsed = 0;
+    function tick() {
+      requestAnimationFrame(tick);
+      const now = performance.now(), dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now; elapsed += dt;
+
+      if (state.activeMod === 'purlin') {
+        updatePurlin3D();
+        if (pReady) { pCtrl.update(); pRen.render(pScene, pCam); }
+        drawPurlin2D();
+      } else if (state.activeMod === 'wind') {
+        updateWind3D(dt, elapsed);
+        if (wReady) { wCtrl.update(); wRen.render(wScene, wCam); }
+      } else if (state.activeMod === 'uplift') {
+        drawUplift(elapsed);
+        drawZones(elapsed);
+      } else if (state.activeMod === 'anchor') {
+        drawAnchor(elapsed);
+      }
+    }
+
+    function syncUI() {
+      // Purlin Stepper UI
+      document.getElementById('step-counter').textContent = `Stage ${state.step} / 5`;
+      document.querySelectorAll('.step-item').forEach(b => {
+        const s = +b.dataset.step;
+        b.classList.toggle('active', s === state.step);
+        b.classList.toggle('done', s < state.step);
+      });
+      const st = STAGES[state.step];
+      document.getElementById('hero-tag').textContent = st.tag;
+      document.getElementById('hero-title').textContent = st.title;
+      document.getElementById('hero-desc').textContent = st.desc;
+      const setSt = (id, ok, y, n) => { const e = document.getElementById(id); e.textContent = ok ? y : n; e.classList.toggle('installed', ok); };
+      setSt('st-clip', state.step >= 1, 'Welded', 'Pending');
+      setSt('st-pa', state.step >= 2, 'Seated', 'Pending');
+      setSt('st-pb', state.step >= 3, 'Nested', 'Pending');
+      setSt('st-bolt', state.step >= 4, 'Clamped', 'Pending');
+
+      // Storm Telemetry UI
+      const aero = getAero();
+      document.getElementById('val-wind').textContent = `${state.windSpeed} mph`;
+      document.getElementById('val-exp').textContent = `Exp ${state.exposure}`;
+      document.getElementById('tel-shear').textContent = `${aero.baseShear.toFixed(1)} kips`;
+      document.getElementById('tel-mot').textContent = `${aero.overturning.toFixed(0)} kip-ft`;
+      document.getElementById('tel-corner').textContent = `${aero.pZone3.toFixed(1)} psf`;
+      const sgn = aero.netPlf >= 0 ? '+' : '';
+      document.getElementById('tel-plf').textContent = `${sgn}${aero.netPlf.toFixed(1)} plf`;
+      document.getElementById('tel-screw').innerHTML = aero.netPlf < 0 ? `${aero.screwSF.toFixed(1)}&times; PASS` : 'Gravity Only';
+      document.getElementById('tel-bolt').innerHTML = aero.netPlf < 0 ? `${Math.min(99, aero.boltSF).toFixed(1)}&times; PASS` : 'Gravity Only';
+
+      document.getElementById('badge-plf').textContent = `${sgn}${aero.netPlf.toFixed(1)} plf`;
+      document.getElementById('badge-corner').textContent = `Corner: ${aero.pZone3.toFixed(1)} psf`;
+      document.getElementById('badge-anchor').textContent = `Net Uplift / Pier: ${aero.anchorUplift.toFixed(2)} kips`;
+
+      const tb = document.getElementById('tel-status-badge'), bb = document.getElementById('buckling-box'), bt = document.getElementById('buckling-text');
+      if (aero.critical) {
+        tb.textContent = 'CRITICAL'; tb.className = 's-status critical';
+        bb.className = 'buckling-alert critical'; bt.textContent = 'CRITICAL — ANTI-SAG STRAPS REQUIRED! Bottom flange is in unbraced compression.';
+      } else {
+        tb.textContent = 'STABLE'; tb.className = 's-status installed';
+        bb.className = 'buckling-alert'; bt.textContent = aero.isUp ? 'STABLE — Anti-sag straps lock the bottom flange straight.' : 'STABLE — Top flange continuously braced by roof sheeting.';
+      }
+    }
+
+    function switchModule(mod) {
+      state.activeMod = mod;
+      document.querySelectorAll('.anim-tab').forEach(b => b.classList.toggle('active', b.dataset.mod === mod));
+      document.querySelectorAll('.module-view').forEach(v => v.classList.toggle('active', v.id === `mod-${mod}`));
+
+      const isPurlin = mod === 'purlin';
+      document.getElementById('ctrl-purlin').classList.toggle('hidden', !isPurlin);
+      document.getElementById('ctrl-storm').classList.toggle('hidden', isPurlin);
+      document.getElementById('insp-purlin').classList.toggle('hidden', !isPurlin);
+      document.getElementById('insp-storm').classList.toggle('hidden', isPurlin);
+
+      const labels = {
+        purlin: 'Module 1: Z-Purlin & Clip Assembly',
+        wind: 'Module 2: 3D Wind Tunnel & X-Bracing Sway',
+        uplift: 'Module 3: Purlin Uplift Bowing & Flange Buckling',
+        anchor: 'Module 4: Foundation Base Plate & Anchor Rod Tension'
+      };
+      document.getElementById('status-module-label').textContent = labels[mod];
+      setTimeout(handleResize, 20);
+      syncUI();
+    }
+
+    function handleResize() {
+      if (pReady) {
+        const el = document.getElementById('three-purlin');
+        if (el && el.clientWidth > 0) { pCam.aspect = el.clientWidth / el.clientHeight; pCam.updateProjectionMatrix(); pRen.setSize(el.clientWidth, el.clientHeight); }
+      }
+      if (wReady) {
+        const el = document.getElementById('three-wind');
+        if (el && el.clientWidth > 0) { wCam.aspect = el.clientWidth / el.clientHeight; wCam.updateProjectionMatrix(); wRen.setSize(el.clientWidth, el.clientHeight); }
+      }
+    }
+
+    function stopPlay() {
+      state.playing = false; clearInterval(state.playTimer);
+      const b = document.getElementById('btn-play'); b.classList.remove('playing'); b.textContent = 'Play Assembly';
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('.anim-tab').forEach(b => b.addEventListener('click', () => switchModule(b.dataset.mod)));
+
+      document.querySelectorAll('.step-item').forEach(b => b.addEventListener('click', () => { stopPlay(); state.step = +b.dataset.step; syncUI(); }));
+      document.getElementById('btn-play').addEventListener('click', () => {
+        if (state.playing) { stopPlay(); return; }
+        state.playing = true; state.step = 1; syncUI();
+        const b = document.getElementById('btn-play'); b.classList.add('playing'); b.textContent = 'Pause';
+        state.playTimer = setInterval(() => { if (state.step < 5) { state.step++; syncUI(); } else stopPlay(); }, 1650);
+      });
+      document.getElementById('btn-prev').addEventListener('click', () => { stopPlay(); state.step = Math.max(1, state.step - 1); syncUI(); });
+      document.getElementById('btn-next').addEventListener('click', () => { stopPlay(); state.step = Math.min(5, state.step + 1); syncUI(); });
+
+      document.getElementById('slider-explode').addEventListener('input', e => { state.explodeTarget = +e.target.value / 100; document.getElementById('val-explode').textContent = `${e.target.value}%`; });
+      document.getElementById('slider-lap').addEventListener('input', e => { state.lapFeet = +e.target.value; document.getElementById('val-lap').textContent = `${state.lapFeet.toFixed(1)} ft`; });
+      ['roof', 'screws', 'bolts', 'welds'].forEach(k => document.getElementById(`vis-${k}`).addEventListener('change', e => { state.vis[k] = e.target.checked; }));
+
+      // Purlin cameras
+      document.querySelectorAll('[data-pcam]').forEach(b => b.addEventListener('click', () => {
+        document.querySelectorAll('[data-pcam]').forEach(x => x.classList.toggle('active', x === b));
+        if (!pReady) return;
+        pCtrl.target.set(0, 5.5, 0);
+        const c = b.dataset.pcam;
+        if (c === 'iso') pCam.position.set(24, 19, 28);
+        else if (c === 'profile') pCam.position.set(34, 5.5, 0.01);
+        else if (c === 'elevation') pCam.position.set(0.01, 6, -34);
+        else if (c === 'top') pCam.position.set(0.01, 38, 0.01);
+        pCtrl.update();
+      }));
+
+      // Wind cameras
+      document.querySelectorAll('[data-wcam]').forEach(b => b.addEventListener('click', () => {
+        document.querySelectorAll('[data-wcam]').forEach(x => x.classList.toggle('active', x === b));
+        if (!wReady) return;
+        wCtrl.target.set(0, 10, 0);
+        const c = b.dataset.wcam;
+        if (c === 'iso') wCam.position.set(88, 56, 98);
+        else if (c === 'side') wCam.position.set(125, 22, 0.01);
+        else if (c === 'front') wCam.position.set(0.01, 22, 115);
+        else if (c === 'top') wCam.position.set(0.01, 145, 0.01);
+        wCtrl.update();
+      }));
+
+      // Storm controls
+      const wSlider = document.getElementById('slider-wind');
+      wSlider.addEventListener('input', e => {
+        state.windSpeed = +e.target.value;
+        document.querySelectorAll('#wind-presets .seg-btn').forEach(b => b.classList.toggle('active', +b.dataset.val === state.windSpeed));
+        syncUI();
+      });
+      document.querySelectorAll('#wind-presets .seg-btn').forEach(b => b.addEventListener('click', () => {
+        document.querySelectorAll('#wind-presets .seg-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active'); state.windSpeed = +b.dataset.val; wSlider.value = state.windSpeed; syncUI();
+      }));
+      document.querySelectorAll('#exp-presets .seg-btn').forEach(b => b.addEventListener('click', () => {
+        document.querySelectorAll('#exp-presets .seg-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active'); state.exposure = b.dataset.val; syncUI();
+      }));
+      document.getElementById('tog-streamlines').addEventListener('change', e => { state.streamlines = e.target.checked; });
+      document.getElementById('tog-sway').addEventListener('change', e => { state.sway = e.target.checked; });
+      document.getElementById('tog-bowing').addEventListener('change', e => { state.bowing = e.target.checked; });
+      document.getElementById('tog-straps').addEventListener('change', e => { state.straps = e.target.checked; syncUI(); });
+
+      window.addEventListener('resize', handleResize);
+      initPurlin3D();
+      initWind3D();
+      syncUI();
+      tick();
+    });
+  </script>
+</body>
+</html>

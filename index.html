@@ -50,16 +50,12 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 4 14 4 10 20 18 20"></polyline></svg>
           Z-Purlin Detail
         </button>
-        <button class="view-tab view-tab-storm" data-tab="storm" role="tab" aria-selected="false">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"></path></svg>
-          Storm &amp; Wind Lab
-        </button>
       </nav>
 
       <div class="topbar-actions">
-        <a href="purlin_connection.html" class="btn-ghost" style="text-decoration:none; border-color: rgba(245, 158, 11, 0.35); color: #f59e0b;" title="Open Purlin-to-Truss Connection Studio">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="5 4 14 4 10 20 19 20"></polyline></svg>
-          Connection Studio
+        <a href="animation_studio.html" class="btn-ghost" style="text-decoration:none; border-color: rgba(245, 158, 11, 0.45); color: #f59e0b; background: rgba(245, 158, 11, 0.08);" title="Open Animation Studio (Purlin Assembly, 3D Wind Tunnel, Uplift & Anchors)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          Animation Studio
         </a>
         <button class="btn-ghost" id="btn-reset-defaults" title="Reset to standard 60x100 warehouse">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
@@ -138,61 +134,6 @@
               <button type="button" class="seg-btn" data-val="12">12"</button>
             </div>
           </div>
-        </div>
-
-        <!-- STORM & AERODYNAMICS CONTROLS (Available in 3D & Storm Lab) -->
-        <div class="sidebar-section" id="section-storm-controls">
-          <div class="section-header">
-            <span>Storm &amp; Wind Tunnel</span>
-            <span class="unit-tag" id="storm-cat-badge">112 mph</span>
-          </div>
-
-          <div class="control-group">
-            <div class="control-label">
-              <label for="param-wind">Storm Intensity (V)</label>
-              <span class="mono-val text-sky" id="val-wind">112 mph</span>
-            </div>
-            <input type="range" id="param-wind" min="0" max="150" step="1" value="112">
-            <div class="segmented-control mt-6" id="wind-preset-group">
-              <button type="button" class="seg-btn" data-val="0">0</button>
-              <button type="button" class="seg-btn" data-val="55">55</button>
-              <button type="button" class="seg-btn active" data-val="112">112</button>
-              <button type="button" class="seg-btn" data-val="140">140</button>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <div class="control-label">
-              <label>Wind Exposure (ASCE 7)</label>
-              <span class="mono-val" id="val-exposure">Exp C</span>
-            </div>
-            <div class="segmented-control" id="exposure-group">
-              <button type="button" class="seg-btn" data-val="B">B (Urban)</button>
-              <button type="button" class="seg-btn active" data-val="C">C (Open)</button>
-              <button type="button" class="seg-btn" data-val="D">D (Coast)</button>
-            </div>
-          </div>
-
-          <label class="toggle-row">
-            <span>Wind Tunnel Streamlines</span>
-            <input type="checkbox" id="toggle-wind-tunnel" checked>
-            <span class="switch"></span>
-          </label>
-          <label class="toggle-row">
-            <span>Exaggerated Frame Sway (10&times;)</span>
-            <input type="checkbox" id="toggle-sway" checked>
-            <span class="switch"></span>
-          </label>
-          <label class="toggle-row">
-            <span>Purlin Uplift Bowing</span>
-            <input type="checkbox" id="toggle-bowing" checked>
-            <span class="switch"></span>
-          </label>
-          <label class="toggle-row">
-            <span>Install Anti-Sag Straps</span>
-            <input type="checkbox" id="toggle-sag-straps">
-            <span class="switch"></span>
-          </label>
         </div>
 
         <!-- 3D LAYER CONTROLS -->
@@ -308,33 +249,6 @@
             <div class="hud-pill">Cold-Formed Steel Z-Section &amp; Continuous Lap Detail</div>
           </div>
         </section>
-
-        <!-- STORM & AERODYNAMICS LAB VIEW -->
-        <section id="view-storm" class="viewport-pane">
-          <div class="storm-lab-grid">
-            <div class="storm-panel">
-              <div class="storm-panel-head">
-                <span>Purlin Uplift Bowing &amp; Bottom-Flange Buckling</span>
-                <span class="mono-val" id="storm-net-plf-badge">-50.4 plf</span>
-              </div>
-              <canvas id="storm-purlin-canvas" class="storm-canvas"></canvas>
-            </div>
-            <div class="storm-panel">
-              <div class="storm-panel-head">
-                <span>ASCE 7 Roof Suction Heatmap (Zones 1 / 2 / 3)</span>
-                <span class="mono-val text-amber" id="storm-corner-badge">Corner: -65.8 psf</span>
-              </div>
-              <canvas id="storm-zone-canvas" class="storm-canvas"></canvas>
-            </div>
-            <div class="storm-panel storm-panel-wide">
-              <div class="storm-panel-head">
-                <span>Foundation Base Plate &amp; Anchor Rod Overturning Tension Detail</span>
-                <span class="mono-val text-emerald" id="storm-anchor-badge">Uplift / Pier: 4.2 kips</span>
-              </div>
-              <canvas id="storm-anchor-canvas" class="storm-canvas"></canvas>
-            </div>
-          </div>
-        </section>
       </main>
 
       <!-- RIGHT PROPERTIES & ENGINEERING INSPECTOR -->
@@ -360,43 +274,6 @@
               <span class="kpi-label">Total Frames</span>
               <span class="kpi-value mono-val" id="kpi-frames">5</span>
             </div>
-          </div>
-        </div>
-
-        <!-- LIVE AERODYNAMIC & STORM READOUTS -->
-        <div class="sidebar-section" id="inspector-storm-card">
-          <div class="section-header">
-            <span>Aerodynamic Telemetry</span>
-            <span class="badge-mini" id="insp-buckling-badge">STABLE</span>
-          </div>
-          <div class="prop-list">
-            <div class="prop-row">
-              <span>Lateral Base Shear</span>
-              <strong class="mono-val text-sky" id="tel-base-shear">38.4 kips</strong>
-            </div>
-            <div class="prop-row">
-              <span>Overturning Moment</span>
-              <strong class="mono-val text-amber" id="tel-overturning">432 kip-ft</strong>
-            </div>
-            <div class="prop-row">
-              <span>Peak Corner Suction</span>
-              <strong class="mono-val text-red" id="tel-corner-suction">-65.8 psf</strong>
-            </div>
-            <div class="prop-row">
-              <span>Purlin Net Load</span>
-              <strong class="mono-val" id="tel-purlin-net">-47.6 plf</strong>
-            </div>
-            <div class="prop-row">
-              <span>#12 Tek Screw Safety</span>
-              <strong class="mono-val text-emerald" id="tel-screw-sf">7.4&times; PASS</strong>
-            </div>
-            <div class="prop-row">
-              <span>5/8" A325 Clip Bolts</span>
-              <strong class="mono-val text-emerald" id="tel-bolt-sf">13.4&times; PASS</strong>
-            </div>
-          </div>
-          <div class="buckling-alert" id="buckling-alert-box">
-            <strong>Flange Buckling Risk:</strong> <span id="buckling-alert-text">STABLE</span>
           </div>
         </div>
 
