@@ -24,6 +24,14 @@ const state = {
   collateralPsf: 3,   // psf hanging fittings, MEP, lights, sprinklers, solar (Dc)
   roofLivePsf: 20,    // psf unreduced roof live load (Lr0, IBC/ASCE 7 §4.8)
   windSpeedMph: 115,  // mph basic ultimate wind speed (ASCE 7-16 Exp C)
+  exposure: 'C',      // ASCE 7 wind exposure: 'B' | 'C' | 'D'
+  enclosure: 'enclosed', // 'enclosed' (GCpi=±0.18) | 'partial' (GCpi=±0.55)
+  unheated: false,    // ASCE 7 Table 7.3-2 thermal factor Ct (1.2 unheated vs 1.0 heated)
+  ceiling: false,     // IBC Table 1604.3 ceiling attached? (L/240 vs L/180)
+  sds: 0.35,          // ASCE 7 Ch. 11 short-period design spectral acceleration (g)
+  sd1: 0.15,          // ASCE 7 Ch. 11 1-sec design spectral acceleration (g)
+  roofPanel: 'pbr',   // 'pbr' (screw-down, min 1/2:12 w/ sealant) | 'standing' (min 1/4:12)
+  rainRateInHr: 3.0,  // 100-yr 1-hr rainfall intensity (in/hr, ASCE 7 Ch. 8)
   frameRtuLoads: {},  // { [frameNum]: kips } per-frame mid-span point load
   // Stage 3: Secondary Framing (Purlins & Girts)
   s3Mode: 'purlin',      // 'purlin' | 'girt'
@@ -37,8 +45,18 @@ const state = {
   // Stage 5: Columns, X-Bracing & Foundations
   s5Col: 'W12x26',
   s5Rod: '7/8',
-  s5SoilQa: 2500,     // psf
-  s5FootB: 4.0,       // ft (B x B square footing, 1.5' thick)
+  s5ColBrace: 'every',   // girt flange bracing: 'every' | 'alt' | 'none'
+  s5DriftLim: 100,       // H/60 | H/100 | H/180 | H/240 (AISC Design Guide 3 / MBMA)
+  s5FrostIn: 36,         // IBC 1809.4 frost depth (inches, 12..60)
+  s5SoilQa: 2500,        // psf
+  s5FootB: 4.5,          // ft (B x B square footing, 1.5' thick)
+  // Phase D: Warehouse Slab & IBC Occupancy
+  slabThk: 6,            // inches (5, 6, 7, 8)
+  rackPostKips: 10,      // kips per pallet rack post (ACI 360)
+  forkliftKips: 12,      // kips forklift front axle load (ACI 360)
+  subgradeK: 150,        // pci subgrade reaction modulus
+  occType: 'S-1',        // 'S-1' (moderate hazard) | 'S-2' (low hazard)
+  sprinklered: true,     // NFPA 13 automatic sprinkler system (IBC 903.2.9)
   // Stage 6: Connections & Joint Detailing (AISC Ch. J & K)
   s6JointMode: 'truss-node', // 'truss-node' | 'col-cap' | 'purlin-clip'
   s6WeldSize: 0.1875,        // inches (3/16" = 0.1875)
@@ -94,7 +112,7 @@ const HSS_PLF = {
   '4x4x1/4': 12.21, '4x4x3/16': 9.42, '5x5x3/16': 11.97,
   '3x3x3/16': 6.87, '2.5x2.5x3/16': 5.59, '3x3x1/8': 4.75
 };
-const COL_PLF = { 'W12x26': 26.0, 'W10x33': 33.0, 'W8x24': 24.0 };
+const COL_PLF = { 'W12x26': 26.0, 'W10x33': 33.0, 'W8x24': 24.0, 'W12x35': 35.0, 'W14x30': 30.0 };
 const ROD_PLF = { '5/8': 1.04, '3/4': 1.50, '7/8': 2.04, '1': 2.67 };
 
 // AISC 360-16 Eq. E3-2 / E3-3 Flexural Buckling Allowable Axial Capacity (ASD, Omega = 1.67)
@@ -108,8 +126,19 @@ function calcAiscCompCap(Ag, r, unbracedIn, Fy = 50) {
   return { KLr, Fcr, cap: (Fcr / 1.67) * Ag };
 }
 
+// ASCE 7-16 Exposure constants (Table 26.11-1)
+const EXPOSURE = { B: { a: 7.0, zg: 1200 }, C: { a: 9.5, zg: 900 }, D: { a: 11.5, zg: 700 } };
+
+// Log-linear interpolation used by ASCE 7 C&C GCp charts (effective wind area, ft^2)
+function logInterp(A, A1, v1, A2, v2) {
+  if (A <= A1) return v1;
+  if (A >= A2) return v2;
+  return v1 + (v2 - v1) * Math.log10(A / A1) / Math.log10(A2 / A1);
+}
+
 // Unified ASCE 7-16 Design Load Engine (feeds Stages 3, 4, 5 & 6)
 function computeRoofLoads(purlinSecOverride, tribOverride) {
+  const m = getMetrics();
   const purlinSec = purlinSecOverride || Z_CATALOG[String(state.purlinDepth)] || Z_CATALOG['9.5'];
   const s = state.purlinSpacing;
   const Lbay = state.baySpacing;
@@ -120,7 +149,7 @@ function computeRoofLoads(purlinSecOverride, tribOverride) {
   const purlinSelfPsf = purlinSec.wt / s; // actual Z-purlin self-weight (psf)
   const dPurlinStruct = roofingPsf + purlinSelfPsf;
 
-  // Estimate actual truss self-weight (psf) from selected HSS chords & webs
+  // Truss self-weight (psf) from selected HSS chords & webs
   const topPlf = HSS_PLF[state.s4Top] || 12.21;
   const botPlf = HSS_PLF[state.s4Bot] || 9.42;
   const webPlf = HSS_PLF[state.s4Web] || 5.59;
@@ -137,41 +166,132 @@ function computeRoofLoads(purlinSecOverride, tribOverride) {
   const Lr0 = state.roofLivePsf;
   const calcR1 = (At) => At <= 200 ? 1.0 : (At >= 600 ? 0.6 : 1.2 - 0.001 * At);
   const R2 = state.pitch <= 4 ? 1.0 : Math.max(0.6, 1.2 - 0.05 * state.pitch);
-
   const AtPurlin = s * Lbay;
   const LrPurlin = Math.max(12, Lr0 * calcR1(AtPurlin) * R2);
-
   const AtTruss = state.span * trib;
   const LrTruss = Math.max(12, Lr0 * calcR1(AtTruss) * R2);
 
-  // 3. ASCE 7 Ch. 7 Snow Load: pf = 0.7 * Ce * Ct * Is * pg
-  const pfSnow = 0.7 * state.snowPg;
+  // 3. ASCE 7-16 Ch. 7 Snow
+  const pg = state.snowPg;
+  const Is = state.s9Risk === 'III' ? 1.10 : 1.00;    // Table 1.5-2
+  const Ce = 1.0;                                      // Table 7.3-1 (partially exposed)
+  const Ct = state.unheated ? 1.2 : 1.0;               // Table 7.3-2
+  const thetaDeg = Math.atan(state.pitch / 12) * 180 / Math.PI;
+  const pf = 0.7 * Ce * Ct * Is * pg;                  // Eq. 7.3-1
+  // Fig. 7.4-1 slippery (metal) unobstructed roof slope factor
+  const csStart = Ct >= 1.2 ? 15 : (Ct > 1.0 ? 10 : 5);
+  const Cs = thetaDeg <= csStart ? 1.0 : Math.max(0, 1 - (thetaDeg - csStart) / (70 - csStart));
+  const ps = Cs * pf;                                  // Eq. 7.4-1
+  const pm = (pg > 0 && thetaDeg < 15) ? (pg <= 20 ? Is * pg : 20 * Is) : 0; // §7.3.4 minimum
+  const Wridge = state.trussType === 'monoslope' ? state.span : state.span / 2;
+  const rainOnSnow = (pg > 0 && pg <= 20 && thetaDeg < Wridge / 50) ? 5 : 0; // §7.10
+  const psBal = Math.max(ps + rainOnSnow, pm);
+  const snowGovLabel = pm > ps + rainOnSnow ? 'p_m min (§7.3.4)' : (rainOnSnow > 0 ? 'p_s + rain-on-snow' : 'p_s');
+  const gammaSnow = Math.min(30, 0.13 * pg + 14);      // Eq. 7.7-1 (pcf)
+  const calcHd = (lu) => pg > 0
+    ? Math.max(0, 0.43 * Math.cbrt(Math.max(20, lu)) * Math.pow(pg + 10, 0.25) - 1.5) // Fig. 7.6-1
+    : 0;
 
-  // 4. ASCE 7-16 Wind Pressures (Exposure C, Kz=0.90, Kd=0.85, ASD 0.6W)
+  // §7.6.1 Unbalanced snow (hip & gable roofs, 1/2:12 to 7:12). Not required for mono-slope.
+  const unbalApplies = state.trussType !== 'monoslope' && pg > 0 && thetaDeg >= 2.38 && thetaDeg <= 30.2;
+  const Sslope = 12 / Math.max(0.01, state.pitch);
+  let unbal = null;
+  if (unbalApplies) {
+    const W = state.span / 2;
+    if (W <= 20) {
+      unbal = { windward: 0, leeward: Is * pg, surcharge: 0, surLen: 0, hd: 0 };
+    } else {
+      const hd = calcHd(W);
+      unbal = {
+        windward: 0.3 * ps,
+        leeward: ps,
+        surcharge: (hd * gammaSnow) / Math.sqrt(Sslope),
+        surLen: (8 * Math.sqrt(Sslope) * hd) / 3,
+        hd
+      };
+    }
+  }
+  // Snow at x (ft from left eave) for wind-from-left unbalanced case
+  const unbalSnowAt = (x) => {
+    if (!unbal) return psBal;
+    const mid = state.span / 2;
+    if (x < mid) return unbal.windward;
+    return unbal.leeward + ((x - mid) <= unbal.surLen ? unbal.surcharge : 0);
+  };
+  const snowPeakPsf = unbal ? Math.max(psBal, unbal.leeward + unbal.surcharge) : psBal;
+
+  // 4. ASCE 7-16 Wind (Ch. 26-27 MWFRS, Ch. 30 C&C), ASD = 0.6W
   const V = state.windSpeedMph;
-  const qh = 0.00256 * 0.90 * 1.0 * 0.85 * V * V; // psf ultimate velocity pressure
-  const windGirtPsf = 0.6 * qh * 1.40;    // C&C wall girt pressure (ASD)
-  const windColPsf = 0.6 * qh * 1.05;     // MWFRS sidewall column pressure (ASD)
-  const windEndPsf = 0.6 * qh * 0.90;     // MWFRS endwall longitudinal shear (ASD)
-  const windUpliftPsf = -0.6 * qh * 0.62; // MWFRS full-span roof suction (ASCE 7 Fig. 28.3-1, ASD)
+  const exp = EXPOSURE[state.exposure] || EXPOSURE.C;
+  const hMean = state.clearHeight + m.eaveDepth + m.roofRise / 2;
+  const Kz = 2.01 * Math.pow(Math.max(15, hMean) / exp.zg, 2 / exp.a); // Table 26.10-1
+  const Kd = 0.85, Kzt = 1.0, G = 0.85;
+  const qh = 0.00256 * Kz * Kzt * Kd * V * V;          // Eq. 26.10-1
+  const q6 = 0.6 * qh;
+  const GCpi = state.enclosure === 'partial' ? 0.55 : 0.18; // Table 26.13-1
 
-  // ASCE 7 §2.4.1 Uplift Combination: 0.6D_struct + 0.6W (Collateral Dc EXCLUDED from stabilizing weight!)
-  const netUpliftPsf = 0.6 * dTrussStruct + windUpliftPsf;
+  // Leeward wall Cp vs L/B (Fig. 27.3-1)
+  const leewardCp = (lb) => lb <= 1 ? -0.5 : (lb <= 2 ? -0.5 + 0.2 * (lb - 1) : (lb <= 4 ? -0.3 + 0.05 * (lb - 2) : -0.2));
+  const CpLwT = leewardCp(state.span / Math.max(1, m.length)); // wind normal to ridge
+  const CpLwL = leewardCp(m.length / Math.max(1, state.span)); // wind parallel to ridge
 
-  // Governing Gravity Loads (D + max(Lr, S))
-  const purlinGovLiveOrSnow = Math.max(LrPurlin, pfSnow);
-  const purlinGovLabel = pfSnow > LrPurlin ? 'D + S' : 'D + Lr';
+  // Roof Cp, wind normal to ridge, theta < 10 deg (Fig. 27.3-1), x measured from windward eave
+  const hL = hMean / state.span;
+  const roofCpAt = (x) => {
+    const cpA = x <= hMean ? -0.9 : (x <= 2 * hMean ? -0.5 : -0.3); // h/L <= 0.5
+    const cpB = x <= hMean / 2 ? -1.3 : -0.7;                         // h/L >= 1.0
+    if (hL <= 0.5) return cpA;
+    if (hL >= 1.0) return cpB;
+    return cpA + (cpB - cpA) * ((hL - 0.5) / 0.5);
+  };
+  // Net truss uplift (psf, negative = upward): 0.6 D_struct + 0.6W. Collateral Dc is EXCLUDED (§2.4.1).
+  const upliftPsfAt = (xFromWindward) => 0.6 * dTrussStruct + q6 * (G * roofCpAt(xFromWindward) - GCpi);
+  let upSum = 0;
+  for (let i = 0; i < 60; i++) upSum += upliftPsfAt(((i + 0.5) / 60) * state.span);
+  const netUpliftPsf = upSum / 60;
+  const windUpliftPsf = netUpliftPsf - 0.6 * dTrussStruct;
+  // Small downward roof pressure for D + 0.75(0.6W) + 0.75S (Cp = -0.18 with internal suction)
+  const roofDownWindPsf = Math.max(0, q6 * (G * -0.18 + GCpi));
+
+  // C&C roof (Fig. 30.3-2A, theta <= 7 deg). Purlin effective area = max(L*s, L^2/3)
+  const Apurlin = Math.max(Lbay * s, (Lbay * Lbay) / 3);
+  const gcpRoofZ1 = logInterp(Apurlin, 10, 1.7, 500, 1.0);
+  const gcpRoofZ2 = logInterp(Apurlin, 10, 2.3, 500, 1.4);
+  const gcpRoofZ3 = logInterp(Apurlin, 10, 3.2, 500, 1.4);
+  const purlinUpliftGross = q6 * (gcpRoofZ2 + GCpi);  // edge zone governs typical purlin lines
+  const purlinUpliftNet = purlinUpliftGross - 0.6 * dPurlinStruct;
+
+  // C&C walls (Fig. 30.3-1), 10% reduction for roof slope <= 10 deg
+  const girtLines = Math.max(3, Math.round(state.clearHeight / 5));
+  const girtSp = state.clearHeight / girtLines;
+  const Agirt = Math.max(Lbay * girtSp, (Lbay * Lbay) / 3);
+  const wallRed = thetaDeg <= 10 ? 0.9 : 1.0;
+  const gcpWall4Pos = logInterp(Agirt, 10, 1.0, 500, 0.7) * wallRed;
+  const gcpWall5Neg = logInterp(Agirt, 10, 1.4, 500, 0.8) * wallRed;
+  const girtPressPsf = q6 * (gcpWall4Pos + GCpi);
+  const girtSuctPsf = q6 * (gcpWall5Neg + GCpi);
+  const windGirtPsf = Math.max(girtPressPsf, girtSuctPsf);
+
+  // Governing gravity (D + max(Lr, S)). Purlins near the ridge see the unbalanced surcharge.
+  const purlinGovLiveOrSnow = Math.max(LrPurlin, snowPeakPsf);
+  const purlinGovLabel = snowPeakPsf > LrPurlin ? (unbal && snowPeakPsf > psBal ? 'D + S_unbal' : 'D + S') : 'D + Lr';
   const purlinTotalPsf = dPurlinTotal + purlinGovLiveOrSnow;
 
   const trussGravityPsf = dTrussTotal + LrTruss;
-  const trussSnowPsf = dTrussTotal + pfSnow;
+  const trussSnowPsf = dTrussTotal + psBal;
   const trussGovGravityPsf = Math.max(trussGravityPsf, trussSnowPsf);
+  const pfSnow = psBal; // legacy name used across UI
 
   return {
     roofingPsf, purlinSelfPsf, trussSelfPsf,
     dPurlinStruct, dTrussStruct, Dc, dPurlinTotal, dTrussTotal,
-    Lr0, LrPurlin, LrTruss, AtPurlin, AtTruss, pfSnow,
-    V, qh, windGirtPsf, windColPsf, windEndPsf, windUpliftPsf, netUpliftPsf,
+    Lr0, LrPurlin, LrTruss, AtPurlin, AtTruss,
+    pg, Is, Ce, Ct, Cs, thetaDeg, pf, ps, pm, rainOnSnow, psBal, pfSnow, snowGovLabel,
+    gammaSnow, calcHd, unbal, unbalSnowAt, snowPeakPsf,
+    V, Kz, hMean, qh, q6, G, GCpi, CpLwT, CpLwL, roofCpAt, upliftPsfAt,
+    netUpliftPsf, windUpliftPsf, roofDownWindPsf,
+    Apurlin, gcpRoofZ1, gcpRoofZ2, gcpRoofZ3, purlinUpliftGross, purlinUpliftNet,
+    girtSp, Agirt, girtPressPsf, girtSuctPsf, windGirtPsf,
     purlinGovLiveOrSnow, purlinGovLabel, purlinTotalPsf,
     trussGravityPsf, trussSnowPsf, trussGovGravityPsf
   };
@@ -180,50 +300,90 @@ function computeRoofLoads(purlinSecOverride, tribOverride) {
 function computeStage3(depthOverride) {
   const depthKey = String(depthOverride !== undefined ? depthOverride : state.purlinDepth);
   const sec = Z_CATALOG[depthKey] || Z_CATALOG['9.5'];
-  const L = state.baySpacing; // ft (15..35)
-  const s = state.purlinSpacing; // ft (4, 5, 6)
+  const L = state.baySpacing;
+  const s = state.purlinSpacing;
   const isGirt = state.s3Mode === 'girt';
   const isCont = state.s3Cont === 'continuous';
-
   const loads = computeRoofLoads(sec);
-  // Roof Purlin governs by max(D + Dc + Lr, D + Dc + S); Wall Girt governs by ASCE 7 C&C Wind
-  const psf = isGirt ? loads.windGirtPsf : loads.purlinTotalPsf;
-  const govCase = isGirt ? `0.6W (${loads.V} mph)` : loads.purlinGovLabel;
-  const wPlf = psf * s; // lb/ft
-  const wIn = wPlf / 12; // lb/in
-  const Lin = L * 12;    // in
-  const E = 29500000;    // psi
-  const Fb = 30.0;       // ksi (0.60 * 50 ksi)
 
-  // Bending Moments (kip-ft)
-  const mPos = isCont ? (wPlf * L * L) / 12000 : (wPlf * L * L) / 8000;
-  const mNeg = isCont ? (wPlf * L * L) / 10000 : 0;
+  const Lin = L * 12;
+  const E = 29500000;  // psi
+  const Fy = 50;
+  const Fb = 30.0;     // ksi, gravity/pressure with compression flange braced by sheeting
+  const Ieff = sec.Ix * 0.855;
+  const mCoef = isCont ? 1 / 12 : 1 / 8;
+  const momentOf = (p) => (p * s * L * L * mCoef) / 1000; // kip-ft
+  const deflOf = (p) => {
+    const wIn = (p * s) / 12;
+    return isCont
+      ? (wIn * Math.pow(Lin, 4)) / (185 * E * Ieff)
+      : (5 * wIn * Math.pow(Lin, 4)) / (384 * E * Ieff);
+  };
 
-  // Bending Stress (ksi)
+  // AISI S100 §I6.2.1 R-factor: through-fastened panel, compression flange unbraced under uplift/suction
+  const R = isCont ? 0.70 : (sec.d <= 6.5 ? 0.70 : (sec.d <= 8.5 ? 0.65 : 0.50));
+  const FbUplift = (R * Fy) / 1.67;
+
+  let psf, govCase, upPsf, upCase, liveDefl, totalDefl, liveLim, totalLim, liveLabel, totalLabel;
+  if (!isGirt) {
+    psf = loads.purlinTotalPsf;
+    govCase = loads.purlinGovLabel;
+    upPsf = Math.max(0, loads.purlinUpliftNet);
+    upCase = '0.6D + 0.6W (C&C Zone 2)';
+    liveDefl = deflOf(loads.purlinGovLiveOrSnow);
+    totalDefl = deflOf(psf);
+    // IBC Table 1604.3 roof members
+    liveLim = Lin / (state.ceiling ? 240 : 180);
+    totalLim = Lin / (state.ceiling ? 180 : 120);
+    liveLabel = state.ceiling ? 'L/240 (Lr/S)' : 'L/180 (Lr/S)';
+    totalLabel = state.ceiling ? 'L/180 (D+L)' : 'L/120 (D+L)';
+  } else {
+    psf = loads.girtPressPsf;
+    govCase = '0.6W pressure (Zone 4)';
+    upPsf = loads.girtSuctPsf;
+    upCase = '0.6W suction (Zone 5)';
+    // IBC Table 1604.3 fn (f): wind deflection at 0.42W; metal siding secondary members L/90
+    liveDefl = deflOf(0.7 * loads.windGirtPsf);
+    totalDefl = liveDefl;
+    liveLim = Lin / 90;
+    totalLim = Lin / 90;
+    liveLabel = 'L/90 @ 0.42W';
+    totalLabel = liveLabel;
+  }
+
+  const wPlf = psf * s;
+  const mPos = momentOf(psf);
+  const mNeg = isCont ? (psf * s * L * L) / 10000 : 0;
   const fb = (mPos * 12) / sec.Sx;
   const stressRatio = fb / Fb;
 
-  // Deflection (inches) using AISI S100 effective Ix (~0.855 * Ix for thin 14ga flanges)
-  const Ieff = sec.Ix * 0.855;
-  const defl = isCont
-    ? (wIn * Math.pow(Lin, 4)) / (185 * E * Ieff)
-    : (5 * wIn * Math.pow(Lin, 4)) / (384 * E * Ieff);
+  const mUp = momentOf(upPsf);
+  const fbUp = (mUp * 12) / sec.Sx;
+  const upliftRatio = fbUp / FbUplift;
 
-  // IBC Table 1604.3 Limits
+  const liveRatio = liveDefl / liveLim;
+  const totalRatio = totalDefl / totalLim;
+  const liveGov = liveRatio >= totalRatio;
+  const defl = liveGov ? liveDefl : totalDefl;
+  const activeLimit = liveGov ? liveLim : totalLim;
+  const limitLabel = liveGov ? liveLabel : totalLabel;
+  const deflRatio = Math.max(liveRatio, totalRatio);
+  const lOver = Math.round(Lin / Math.max(0.01, defl));
   const lim240 = Lin / 240;
   const lim180 = Lin / 180;
-  const activeLimit = isGirt ? lim180 : lim240;
-  const deflRatio = defl / activeLimit;
-  const lOver = Math.round(Lin / Math.max(0.01, defl));
 
   return {
     sec, L, s, isGirt, isCont, psf, govCase, loads, wPlf,
     mPos, mNeg, fb, Fb, stressRatio,
-    defl, lim240, lim180, activeLimit, deflRatio, lOver,
+    upPsf, upCase, R, FbUplift, mUp, fbUp, upliftRatio,
+    defl, liveDefl, totalDefl, liveLim, totalLim, limitLabel,
+    lim240, lim180, activeLimit, deflRatio, lOver,
     stressPass: stressRatio <= 1.0,
+    upliftPass: upliftRatio <= 1.0,
     deflPass: deflRatio <= 1.0
   };
 }
+
 
 // Derived structural geometry helpers
 function getMetrics() {
@@ -440,81 +600,90 @@ function solveTrussFEA(m, topSec, botSec, webSec, trib, nodeLoadsY, rtuMidKips) 
   rLeft -= F[botIdx(0) * 2 + 1];
   rRight -= F[botIdx(P) * 2 + 1];
 
-  return { nodes, members, rLeft, rRight };
+  return { nodes, members, rLeft, rRight, u };
 }
 
-function computeStage4() {
+const STAGE4_CASES = ['gravity', 'snow', 'unbalanced', 'uplift', 'upliftR', 'combo'];
+const STAGE4_CASE_LABELS = {
+  gravity: 'D + Lr', snow: 'D + S', unbalanced: 'D + S_unbal',
+  uplift: '0.6D + 0.6W (\u2192)', upliftR: '0.6D + 0.6W (\u2190)', combo: 'D + 0.75(0.6W) + 0.75S'
+};
+
+function computeStage4(opts = {}) {
   const m = getMetrics();
   const topSec = HSS_TOP[state.s4Top] || HSS_TOP['4x4x1/4'];
   const botSec = HSS_BOT[state.s4Bot] || HSS_BOT['4x4x3/16'];
   const webSec = HSS_WEB[state.s4Web] || HSS_WEB['2.5x2.5x3/16'];
 
-  const isUplift = state.loadCase === 'uplift';
+  const rawCase = opts.loadCase || state.loadCase; const loadCase = rawCase === 'drift' ? 'unbalanced' : rawCase;
+  const isUplift = loadCase === 'uplift' || loadCase === 'upliftR';
   const isGravity = !isUplift;
   const L = state.span;
-  const fIdx = Math.min(state.selectedFrame, m.frameCount);
+  const fIdx = Math.min(opts.frame || state.selectedFrame, m.frameCount);
   const isEndwall = (fIdx === 1 || fIdx === m.frameCount);
   const trib = isEndwall ? state.baySpacing / 2 : state.baySpacing;
-  const rtuKips = state.frameRtuLoads[fIdx] || 0;
+  // RTU / hoist weight is gravity-only; it may not be counted on to resist uplift
+  const rtuKips = isUplift ? 0 : (state.frameRtuLoads[fIdx] || 0);
 
-  // Compute ASCE 7 Roof Design Pressures (psf) via unified load engine
   const loads = computeRoofLoads(undefined, trib);
-  const pfSnow = loads.pfSnow;
-  const driftPeakPsf = pfSnow > 0
-    ? pfSnow + Math.min(65, 0.43 * Math.pow(L, 1 / 3) * Math.pow(state.snowPg + 10, 0.25) * 18)
-    : 0;
-
-  let psf = loads.trussGravityPsf; // D_struct + Dc + Lr(reduced)
-  if (state.loadCase === 'uplift') psf = loads.netUpliftPsf; // 0.6*D_struct + 0.6W (Dc excluded!)
-  else if (state.loadCase === 'snow') psf = loads.trussSnowPsf; // D_struct + Dc + pf
-  else if (state.loadCase === 'drift') psf = loads.dTrussTotal + (pfSnow + driftPeakPsf) / 2;
+  const D = loads.dTrussTotal;
+  const snowAt = (x) => {
+    if (loadCase === 'unbalanced') return loads.unbalSnowAt(x);
+    return loads.psBal;
+  };
+  // [total psf, live/snow-only psf] at x (ft from left eave)
+  const psfAt = (x) => {
+    switch (loadCase) {
+      case 'snow': return [D + loads.psBal, loads.psBal];
+      case 'unbalanced': { const sn = snowAt(x); return [D + sn, sn]; }
+      case 'uplift': { const p = loads.upliftPsfAt(x); return [p, p]; }
+      case 'upliftR': { const p = loads.upliftPsfAt(L - x); return [p, p]; }
+      case 'combo': {
+        const lv = 0.75 * Math.max(loads.LrTruss, loads.psBal) + 0.75 * loads.roofDownWindPsf;
+        return [D + lv, lv];
+      }
+      default: return [D + loads.LrTruss, loads.LrTruss];
+    }
+  };
 
   const panelLen = L / m.panels;
-  const nodeLoadsY = [];
+  const nodeLoadsY = [], liveLoadsY = [], psfNodes = [], snowNodePsf = [];
   for (let i = 0; i <= m.panels; i++) {
     const endFactor = (i === 0 || i === m.panels) ? 0.5 : 1.0;
-    let localPsf = psf;
-    if (state.loadCase === 'drift') {
-      // Windward left half = balanced snow; Leeward right half = triangular ASCE 7 drift surcharge!
-      const frac = i / m.panels;
-      const surcharge = frac >= 0.5 ? (driftPeakPsf - pfSnow) * ((frac - 0.5) * 2) : 0;
-      localPsf = loads.dTrussTotal + pfSnow + surcharge;
-    }
-    nodeLoadsY.push((localPsf * trib * panelLen * endFactor) / 1000); // kips
+    const x = i * panelLen;
+    const [tot, live] = psfAt(x);
+    psfNodes.push(tot);
+    snowNodePsf.push(loadCase === 'snow' || loadCase === 'unbalanced' ? snowAt(x) : 0);
+    nodeLoadsY.push((tot * trib * panelLen * endFactor) / 1000);
+    liveLoadsY.push((live * trib * panelLen * endFactor) / 1000);
   }
+  const psf = psfNodes.reduce((a, b) => a + b, 0) / psfNodes.length;
 
-  // Run True 2D Direct Stiffness FEA Solver
+  // True 2D Direct Stiffness FEA (total load) + live-only run for IBC deflection
   const fea = solveTrussFEA(m, topSec, botSec, webSec, trib, nodeLoadsY, rtuKips);
+  const feaLive = isUplift ? fea : solveTrussFEA(m, topSec, botSec, webSec, trib, liveLoadsY, 0);
 
   const wKlf = (psf * trib) / 1000;
   const totalLoadKips = nodeLoadsY.reduce((a, b) => a + b, 0) + rtuKips;
-  const reactionKips = Math.max(Math.abs(fea.rLeft), Math.abs(fea.rRight)) * (isUplift ? -1 : 1);
+  const reactionKips = isUplift
+    ? Math.min(fea.rLeft, fea.rRight)
+    : Math.max(fea.rLeft, fea.rRight);
   const panelLoadKips = nodeLoadsY[Math.floor(m.panels / 2)];
 
-  // Extract governing peak forces from exact FEA solution
   const topMems = fea.members.filter(x => x.kind === 'Top Chord');
   const botMems = fea.members.filter(x => x.kind === 'Bottom Chord');
   const diagMems = fea.members.filter(x => x.kind === 'Web Diagonal');
-
   const peakTop = topMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, topMems[0]);
   const peakBot = botMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, botMems[0]);
 
-  // Evaluate EVERY web diagonal against exact AISC E3 buckling (compression) or 0.6Fy*Ag (tension)
+  // Every web diagonal: AISC E3 buckling (compression) or D2 yield 0.6Fy*Ag (tension)
   const webTensCap = 0.60 * 50 * webSec.Ag;
-  let peakDiag = diagMems[0];
-  let webUtil = 0;
-  let webCap = webTensCap;
-  let webKLr = 0;
+  let peakDiag = diagMems[0], webUtil = 0, webCap = webTensCap, webKLr = 0;
   diagMems.forEach(dm => {
     const comp = calcAiscCompCap(webSec.Ag, webSec.r, dm.lenFt * 12, 50);
     const cap = dm.force < 0 ? comp.cap : webTensCap;
     const u = Math.abs(dm.force) / Math.max(0.1, cap);
-    if (u > webUtil) {
-      webUtil = u;
-      peakDiag = dm;
-      webCap = cap;
-      webKLr = comp.KLr;
-    }
+    if (u > webUtil) { webUtil = u; peakDiag = dm; webCap = cap; webKLr = comp.KLr; }
   });
 
   const topForce = peakTop.force;
@@ -525,13 +694,11 @@ function computeStage4() {
   const endDiagMag = Math.abs(endDiagForce);
   const mMax = (Math.abs(wKlf) * L * L) / 8 + (rtuKips * L) / 4;
 
-  // Top chord exact AISC E3 buckling (braced laterally by purlins at every panel point)
   const topComp = calcAiscCompCap(topSec.Ag, topSec.r, peakTop.lenFt * 12, 50);
   const topKLr = topComp.KLr;
   const topCap = topForce < 0 ? topComp.cap : (0.60 * 50 * topSec.Ag);
   const topUtil = topForceMag / Math.max(0.1, topCap);
 
-  // Bottom chord capacity (Tension under Gravity/Snow; Buckling under Wind Uplift!)
   const botUnbracedFt = state.s4Braced ? 15.0 : L;
   const botComp = calcAiscCompCap(botSec.Ag, botSec.r, botUnbracedFt * 12, 50);
   const botKLr = botComp.KLr;
@@ -540,98 +707,525 @@ function computeStage4() {
   const botUtil = botForceMag / Math.max(0.1, botCap);
   const upliftBucklingFail = botForce < 0 && (botKLr > 200 || botUtil > 1.0);
 
-  const overallPass = topUtil <= 1.0 && botUtil <= 1.0 && webUtil <= 1.0 && !upliftBucklingFail;
+  // IBC Table 1604.3 truss deflection (bottom chord nodes) + scissor horizontal spread at roller
+  const P = m.panels;
+  let deflTotal = 0, deflLive = 0;
+  for (let i = 0; i <= P; i++) {
+    deflTotal = Math.max(deflTotal, Math.abs(fea.u[i * 2 + 1]));
+    deflLive = Math.max(deflLive, Math.abs(feaLive.u[i * 2 + 1]));
+  }
+  const Lin = L * 12;
+  const liveLim = Lin / (state.ceiling ? 240 : 180);
+  const totalLim = Lin / (state.ceiling ? 180 : 120);
+  const deflUtil = isUplift ? 0 : Math.max(deflLive / liveLim, deflTotal / totalLim);
+  const spread = Math.abs(fea.u[P * 2]);
+  const spreadLimit = 1.0; // in, typical limit so columns aren't pushed out
+  const spreadUtil = (state.trussType === 'scissor' && isGravity) ? spread / spreadLimit : 0;
+
+  const overallPass = topUtil <= 1.0 && botUtil <= 1.0 && webUtil <= 1.0 && !upliftBucklingFail
+    && deflUtil <= 1.0 && spreadUtil <= 1.0;
 
   return {
-    topSec, botSec, webSec, isGravity, isUplift, L, trib, isEndwall, fIdx, rtuKips,
-    loads, psf, pfSnow, driftPeakPsf, wKlf,
+    topSec, botSec, webSec, loadCase, isGravity, isUplift, L, trib, isEndwall, fIdx, rtuKips,
+    loads, psf, pfSnow: loads.psBal, wKlf, psfNodes, snowNodePsf,
     totalLoadKips, reactionKips, panelLoadKips, mMax,
     topForce, botForce, topForceMag, botForceMag,
     peakDiag, endDiagForce, endDiagMag, webCap, webKLr,
     topKLr, topCap, topUtil,
     botUnbracedFt, botKLr, botCompCap, botCap, botUtil, upliftBucklingFail,
+    deflTotal, deflLive, liveLim, totalLim, deflUtil, spread, spreadLimit, spreadUtil,
     webUtil, overallPass, fea, nodeLoadsY
   };
 }
 
-// AISC A992 Wide-Flange Columns & F1554 Gr.36 Bracing Rod Catalogs
+// Envelope of every ASCE 7 ASD combination x every frame (memoized on state)
+let _envCacheKey = null, _envCache = null;
+function computeStage4Envelope() {
+  const key = JSON.stringify(state, (k, v) => (k === 'hoveredTrussMember' || k === 'activeTab' || k === 'selectedFrame' || k === 'loadCase') ? undefined : v);
+  if (key === _envCacheKey && _envCache) return _envCache;
+
+  const m = getMetrics();
+  const env = {
+    top: { u: 0 }, bot: { u: 0 }, web: { u: 0 }, defl: { u: 0 }, spread: { u: 0 },
+    maxGravReact: 0, maxUpliftReact: 0, buckleFail: false, govUtil: 0, gov: null, rows: []
+  };
+  const seen = new Map();
+  for (let f = 1; f <= m.frameCount; f++) {
+    const isEnd = (f === 1 || f === m.frameCount);
+    const sig = `${isEnd}|${state.frameRtuLoads[f] || 0}`;
+    if (seen.has(sig)) continue;
+    seen.set(sig, f);
+    STAGE4_CASES.forEach(c => {
+      if ((c === 'snow' || c === 'unbalanced') && state.snowPg <= 0) return;
+      const r = computeStage4({ loadCase: c, frame: f });
+      const bump = (slot, u) => { if (u > env[slot].u) env[slot] = { u, case: c, frame: f }; };
+      bump('top', r.topUtil);
+      bump('bot', r.upliftBucklingFail ? Math.max(1.01, r.botUtil) : r.botUtil);
+      bump('web', r.webUtil);
+      bump('defl', r.deflUtil);
+      bump('spread', r.spreadUtil);
+      if (r.upliftBucklingFail) env.buckleFail = true;
+      if (r.isGravity) env.maxGravReact = Math.max(env.maxGravReact, r.fea.rLeft, r.fea.rRight);
+      else env.maxUpliftReact = Math.max(env.maxUpliftReact, -Math.min(r.fea.rLeft, r.fea.rRight));
+      env.rows.push({ c, f, util: Math.max(r.topUtil, r.botUtil, r.webUtil, r.deflUtil, r.spreadUtil) });
+    });
+  }
+  ['top', 'bot', 'web', 'defl', 'spread'].forEach(k => {
+    if (env[k].u > env.govUtil) { env.govUtil = env[k].u; env.gov = { check: k, ...env[k] }; }
+  });
+  env.pass = env.govUtil <= 1.0 && !env.buckleFail;
+  _envCacheKey = key;
+  _envCache = env;
+  return env;
+}
+
+// AISC A992 Wide-Flange Catalog (AISC Manual Table 1-1)
 const COL_CATALOG = {
-  'W12x26': { name: 'W12 × 26', Ag: 7.65, Sx: 33.4, Ix: 204,  Pa: 145.0, Ma: 83.5 },
-  'W10x33': { name: 'W10 × 33', Ag: 9.71, Sx: 35.0, Ix: 171,  Pa: 185.0, Ma: 87.5 },
-  'W8x24':  { name: 'W8 × 24',  Ag: 7.08, Sx: 20.9, Ix: 82.7, Pa: 112.0, Ma: 52.3 }
+  'W8x24':  { name: 'W8 × 24',  Ag: 7.08, Ix: 82.7, Sx: 20.9, Zx: 23.1, rx: 3.42, ry: 1.61, rts: 1.84, J: 0.346, ho: 7.77, bf2tf: 8.12 },
+  'W10x33': { name: 'W10 × 33', Ag: 9.71, Ix: 171,  Sx: 35.0, Zx: 38.8, rx: 4.19, ry: 1.94, rts: 2.20, J: 0.583, ho: 9.36, bf2tf: 9.15 },
+  'W12x26': { name: 'W12 × 26', Ag: 7.65, Ix: 204,  Sx: 33.4, Zx: 37.2, rx: 5.17, ry: 1.51, rts: 1.75, J: 0.300, ho: 11.8, bf2tf: 8.54 },
+  'W12x35': { name: 'W12 × 35', Ag: 10.3, Ix: 285,  Sx: 45.6, Zx: 51.2, rx: 5.25, ry: 1.54, rts: 1.79, J: 0.741, ho: 11.9, bf2tf: 6.31 },
+  'W14x30': { name: 'W14 × 30', Ag: 8.85, Ix: 291,  Sx: 42.0, Zx: 47.3, rx: 5.73, ry: 1.49, rts: 1.74, J: 0.380, ho: 13.5, bf2tf: 8.74 }
 };
-const ROD_CATALOG = {
-  '5/8': { name: '5/8"∅ Rod', cap: 9.2 },
-  '3/4': { name: '3/4"∅ Rod', cap: 13.3 },
-  '7/8': { name: '7/8"∅ Rod', cap: 18.0 },
-  '1':   { name: '1"∅ Rod',   cap: 23.6 }
+const RAFTER_CATALOG = {
+  'W8x10':  { name: 'W8 × 10',  Ag: 2.96, Ix: 30.8, Sx: 7.81, Zx: 8.87, rx: 3.22, ry: 0.841, rts: 0.988, J: 0.0426, ho: 7.89, bf2tf: 9.61, plf: 10 },
+  'W10x12': { name: 'W10 × 12', Ag: 3.54, Ix: 53.8, Sx: 10.9, Zx: 12.6, rx: 3.90, ry: 0.785, rts: 0.983, J: 0.0546, ho: 9.66, bf2tf: 9.43, plf: 12 },
+  'W12x14': { name: 'W12 × 14', Ag: 4.16, Ix: 88.6, Sx: 14.9, Zx: 17.4, rx: 4.62, ry: 0.753, rts: 0.980, J: 0.0704, ho: 11.7, bf2tf: 8.82, plf: 14 },
+  'W12x19': { name: 'W12 × 19', Ag: 5.57, Ix: 130,  Sx: 21.3, Zx: 24.7, rx: 4.82, ry: 0.822, rts: 1.02,  J: 0.180,  ho: 11.9, bf2tf: 7.41, plf: 19 },
+  'W14x22': { name: 'W14 × 22', Ag: 6.49, Ix: 199,  Sx: 29.0, Zx: 33.2, rx: 5.54, ry: 1.04,  rts: 1.27,  J: 0.208,  ho: 13.4, bf2tf: 7.46, plf: 22 }
 };
+
+// AISC 360-16 Ch. F (F2 lateral-torsional buckling + F3 flange local buckling), ASD Omega = 1.67
+function calcAiscFlexCap(sec, LbIn, Cb = 1.0, Fy = 50) {
+  const E = 29000;
+  const Mp = Fy * sec.Zx; // kip-in
+  const Lp = 1.76 * sec.ry * Math.sqrt(E / Fy);
+  const jc = sec.J / (sec.Sx * sec.ho);
+  const Lr = 1.95 * sec.rts * (E / (0.7 * Fy)) * Math.sqrt(jc + Math.sqrt(jc * jc + 6.76 * Math.pow(0.7 * Fy / E, 2)));
+  let Mn;
+  if (LbIn <= Lp) Mn = Mp;
+  else if (LbIn <= Lr) Mn = Math.min(Mp, Cb * (Mp - (Mp - 0.7 * Fy * sec.Sx) * ((LbIn - Lp) / (Lr - Lp))));
+  else {
+    const lr = LbIn / sec.rts;
+    const Fcr = (Cb * Math.PI * Math.PI * E) / (lr * lr) * Math.sqrt(1 + 0.078 * jc * lr * lr);
+    Mn = Math.min(Mp, Fcr * sec.Sx);
+  }
+  // F3 noncompact flange
+  const lamP = 0.38 * Math.sqrt(E / Fy), lamR = 1.0 * Math.sqrt(E / Fy);
+  if (sec.bf2tf > lamP) {
+    const Mflb = Mp - (Mp - 0.7 * Fy * sec.Sx) * ((sec.bf2tf - lamP) / (lamR - lamP));
+    Mn = Math.min(Mn, Mflb);
+  }
+  return { Mn, Ma: Mn / 1.67 / 12, Lp: Lp / 12, Lr: Lr / 12 };
+}
+
+// F1554 Gr.36 threaded rods: ASD tension = min(Fy*Ag/1.67, 0.75*Fu*Ab/2.00)
+const ROD_CATALOG = {};
+[['5/8', 0.307], ['3/4', 0.442], ['7/8', 0.601], ['1', 0.785]].forEach(([k, Ab]) => {
+  ROD_CATALOG[k] = { name: `${k}"\u2205 Rod`, Ab, cap: Math.min((36 * Ab) / 1.67, (0.75 * 58 * Ab) / 2.0) };
+});
+
+// ASCE 7-16 Ch. 11-12 Seismic: SDC + Equivalent Lateral Force coefficient
+function computeSeismic() {
+  const m = getMetrics();
+  const SDS = state.sds, SD1 = state.sd1;
+  const riskIII = state.s9Risk === 'III';
+  const Ie = riskIII ? 1.25 : 1.0;
+  const sdcOf = (v, t) => v < t[0] ? 'A' : (v < t[1] ? 'B' : (v < t[2] ? 'C' : 'D'));
+  const order = { A: 0, B: 1, C: 2, D: 3 };
+  const sdcS = sdcOf(SDS, [0.167, 0.33, 0.50]);
+  const sdc1 = sdcOf(SD1, [0.067, 0.133, 0.20]);
+  const sdc = order[sdcS] >= order[sdc1] ? sdcS : sdc1;
+  const highSdc = sdc === 'D';
+  // Table 12.2-1: SDC A-C "steel not specifically detailed" R=3, Cd=3; SDC D: OCBF (R=3.25, Cd=3.25) / OMF (R=3.5, Cd=3)
+  const Rlong = highSdc ? 3.25 : 3.0, CdLong = highSdc ? 3.25 : 3.0;
+  const Rtrans = highSdc ? 3.5 : 3.0, CdTrans = 3.0;
+  const hn = state.clearHeight + m.eaveDepth + m.roofRise / 2;
+  const T = 0.02 * Math.pow(hn, 0.75);           // Table 12.8-2 "all other"
+  const csOf = (R) => {
+    const cs = SDS / (R / Ie);
+    const csMax = SD1 / (T * (R / Ie));
+    const csMin = Math.max(0.044 * SDS * Ie, 0.01);
+    return Math.max(csMin, Math.min(cs, csMax));
+  };
+  const CsLong = csOf(Rlong), CsTrans = csOf(Rtrans);
+  const loads = computeRoofLoads();
+  // §12.7.2 effective seismic weight: roof D + collateral + 20% pf if pf > 30 psf + half the walls
+  const snowW = loads.pf > 30 ? 0.2 * loads.pf : 0;
+  const roofPsfW = loads.dTrussTotal + snowW;
+  const wallPsf = 3.5;
+  const perim = 2 * (m.length + state.span);
+  const Wtotal = (roofPsfW * state.span * m.length + wallPsf * perim * (state.clearHeight / 2)) / 1000; // kips
+  const Wframe = (roofPsfW * state.span * state.baySpacing + wallPsf * 2 * state.baySpacing * (state.clearHeight / 2)) / 1000;
+  return {
+    SDS, SD1, Ie, sdc, highSdc, Rlong, Rtrans, CdLong, CdTrans, hn, T,
+    CsLong, CsTrans, Wtotal, Wframe,
+    VlongKips: CsLong * Wtotal,      // strength-level E
+    VframeKips: CsTrans * Wframe
+  };
+}
 
 function computeStage5() {
   const m = getMetrics();
-  const s4 = computeStage4();
+  const env = computeStage4Envelope();
+  const seis = computeSeismic();
+  const lean = computeLeanTo();
   const col = COL_CATALOG[state.s5Col] || COL_CATALOG['W12x26'];
   const rod = ROD_CATALOG[state.s5Rod] || ROD_CATALOG['7/8'];
-
-  const H = state.clearHeight; // ft
-  const bay = state.baySpacing; // ft
-
+  const H = state.clearHeight;
+  const bay = state.baySpacing;
+  const span = state.span;
   const loads = computeRoofLoads(undefined, bay);
-
-  // 1. Column Axial + Strong-Axis Wind Bending (AISC Ch. H)
-  // Always check governing downward gravity reaction (max of active gravity/snow/drift or D+max(Lr,S))
-  const govGravityReact = (loads.trussGovGravityPsf * bay * (state.span / 2)) / 1000 + (s4.rtuKips / 2);
-  const trussReact = s4.isGravity ? Math.max(Math.abs(s4.reactionKips), govGravityReact) : govGravityReact;
-  const wallDead = (state.baySpacing * H * 3.5) / 1000; // ~1.75 kips
-  const P = trussReact + wallDead;
-  const pwPsf = loads.windColPsf; // ASCE 7-16 ASD 0.6W sidewall pressure
-  const wColPlf = pwPsf * bay;
-  const wColKlf = wColPlf / 1000;
-  const Mwind = (wColKlf * H * H) / 8;
-
-  const axialRatio = P / col.Pa;
-  const bendRatio = Mwind / col.Ma;
-  const interRatio = axialRatio + bendRatio;
-
-  // 2. Column Lateral Wind Drift (H / 240 limit)
-  const wIn = wColPlf / 12;
+  const E = 29000;
   const Hin = H * 12;
-  const E = 29000000;
-  const driftIn = (5 * wIn * Math.pow(Hin, 4)) / (384 * E * col.Ix);
-  const driftLimit = Hin / 240; // 1.00" for 20'
-  const driftRatio = driftIn / driftLimit;
 
-  // 3. Longitudinal Endwall Wind Shear -> X-Bracing Rod Tension
-  const endArea = state.span * (H + m.eaveDepth);
-  const vSidewall = (loads.windEndPsf * endArea) / 2000; // kips per sidewall
+  // 1. Gravity axial: governing envelope truss reaction + lean-to rafter + wall + column self-weight
+  const colSelfKips = ((COL_PLF[state.s5Col] || 26) * (H + m.eaveDepth)) / 1000;
+  const wallDead = (bay * H * 3.5) / 1000;
+  const leanReact = lean ? lean.highReactKips : 0;
+  const P = env.maxGravReact + leanReact + wallDead + colSelfKips;
+
+  // 2. Transverse frame: truss moment-connected to columns (portal), pinned column bases.
+  //    Windward/leeward wall loads per ASCE 7 Fig. 27.3-1, both internal pressure signs.
+  const q6 = loads.q6, G = loads.G;
+  let gov = null, maxDriftAsd = 0;
+  [loads.GCpi, -loads.GCpi].forEach(gi => {
+    const w1 = (q6 * (G * 0.8 - gi) * bay) / 1000;                   // klf, windward column
+    const w2 = (q6 * (G * Math.abs(loads.CpLwT) + gi) * bay) / 1000; // klf, leeward column
+    const Ptop = (w1 + w2) * m.eaveDepth;                            // kips, wall strip at truss depth
+    const V1 = ((w1 + w2) * H) / 2 + (3 * H * (w1 - w2)) / 16 + Ptop / 2;
+    const V2 = (w1 + w2) * H + Ptop - V1;
+    const colM = (V, w) => {
+      const top = V * H - (w * H * H) / 2;
+      const y = w > 0 ? V / w : Infinity;
+      const inner = (y > 0 && y < H) ? (V * V) / (2 * w) : 0;
+      return Math.max(Math.abs(top), Math.abs(inner));
+    };
+    const Mmax = Math.max(colM(V1, w1), colM(V2, w2));
+    const EI = E * col.Ix;
+    const drift = (V1 * Math.pow(Hin, 3)) / (3 * EI) - ((w1 / 12) * Math.pow(Hin, 4)) / (8 * EI);
+    const Hlat = (w1 + w2) * H + Ptop;
+    const kneeShear = Math.max(Math.abs(V1 - w1 * H), Math.abs(V2 - w2 * H));
+    const baseShear = Math.max(V1, V2);
+    const ot = (((w1 + w2) * H * H) / 2 + Ptop * (H + m.eaveDepth / 2)) / span;
+    maxDriftAsd = Math.max(maxDriftAsd, Math.abs(drift));
+    const cand = { gi, w1, w2, Ptop, V1, V2, Mmax, drift: Math.abs(drift), Hlat, kneeShear, baseShear, ot };
+    if (!gov || Mmax > gov.Mmax) gov = cand;
+  });
+
+  // Seismic transverse (ASD 0.7E at roof level, rigid truss): each column shear Vs/2
+  const VsAsd = 0.7 * seis.VframeKips;
+  const Meq = (VsAsd / 2) * H;
+  const seismicGoverns = Meq > gov.Mmax;
+  const Mlat = Math.max(gov.Mmax, Meq);
+  const Hlat = Math.max(gov.Hlat, VsAsd);
+  const driftAsd = seismicGoverns
+    ? ((VsAsd / 2) * Math.pow(Hin, 3)) / (3 * E * col.Ix)
+    : maxDriftAsd;
+
+  // Serviceability drift at 0.42W (= 0.7 x ASD wind), limit H/60..H/200 (AISC Design Guide 3)
+  const driftIn = 0.7 * maxDriftAsd;
+  const driftLimit = Hin / state.s5DriftLim;
+  // Seismic story drift: Cd * delta_xe / Ie <= 0.025 hsx (Table 12.12-1)
+  const deltaXe = ((seis.VframeKips / 2) * Math.pow(Hin, 3)) / (3 * E * col.Ix);
+  const seisDrift = (seis.CdTrans * deltaXe) / seis.Ie;
+  const seisDriftLimit = 0.025 * Hin;
+  const driftRatio = Math.max(driftIn / driftLimit, seisDrift / seisDriftLimit);
+
+  // AISC App. 8 B2 (P-Delta) amplification, ASD alpha = 1.6
+  const Pstory = 2 * P;
+  const PeStory = (0.85 * Hlat * Hin) / Math.max(0.01, driftAsd);
+  const b2Den = 1 - (1.6 * Pstory) / PeStory;
+  const B2 = b2Den > 0.05 ? Math.max(1, 1 / b2Den) : 20;
+  const Mr = B2 * Mlat;
+
+  // Column capacity: strong axis K = 2.0 (sway frame, pinned base); weak axis & LTB braced by girt flange braces
+  const girtSp = H / Math.max(3, Math.round(H / 5));
+  const braceFt = state.s5ColBrace === 'every' ? girtSp : (state.s5ColBrace === 'alt' ? 2 * girtSp : H);
+  const strong = calcAiscCompCap(col.Ag, col.rx, 2.0 * Hin);
+  const weak = calcAiscCompCap(col.Ag, col.ry, braceFt * 12);
+  const Pc = Math.min(strong.cap, weak.cap);
+  const flex = calcAiscFlexCap(col, braceFt * 12, 1.0);
+  const Mc = flex.Ma;
+  const pr = P / Pc;
+  // Combined gravity + lateral: D + 0.75L + 0.75(0.6W) vs gravity-only, conservatively full P with full Mr
+  const axialRatio = pr;
+  const bendRatio = Mr / Mc;
+  const interRatio = pr >= 0.2 ? pr + (8 / 9) * bendRatio : pr / 2 + bendRatio;
+  const Mwind = Mr;
+
+  // 3. Longitudinal wind on endwall -> roof/sidewall X-bracing (half the wall height spans to eave)
+  const Aend = span * (H / 2 + m.eaveDepth) + (span * m.roofRise) / 2;
+  const pEnd = q6 * G * (0.8 + Math.abs(loads.CpLwL));
+  const bracedBays = state.bays === 1 ? 1 : 2;
+  const vWindSidewall = (pEnd * Aend) / 2000;                 // kips per sidewall
+  const vSeisSidewall = (0.7 * seis.VlongKips) / 2;           // ASD 0.7E per sidewall
+  const vSidewall = Math.max(vWindSidewall, vSeisSidewall);
   const braceAngle = Math.atan2(H, bay);
-  const tRod = vSidewall / Math.cos(braceAngle);
+  const tRod = (vSidewall / bracedBays) / Math.cos(braceAngle);
   const rodRatio = tRod / rod.cap;
+  const rodGov = vSeisSidewall > vWindSidewall ? 'Seismic 0.7E' : 'Wind 0.6W';
 
-  // 4. Concrete Spread Footing (B x B x 1.5' thick) + Soil Bearing + Uplift Ballast
+  // 4. Spread footing: bottom at frost depth, gross bearing, uplift ballast (0.6D >= W)
   const B = state.s5FootB;
+  const T = 1.5;
   const footArea = B * B;
-  const footVol = footArea * 1.5; // ft^3
-  const footWtKips = (footVol * 150) / 1000; // concrete 150 pcf
-  const soilOverburdenKips = (footArea * 1.5 * 100) / 1000; // 1.5' frost-depth soil @ 100 pcf
+  const footWtKips = (footArea * T * 150) / 1000;
+  const frostFt = state.s5FrostIn / 12;
+  const soilDepth = Math.max(0, frostFt - T);
+  const soilOverburdenKips = (footArea * soilDepth * 100) / 1000;
   const totalBallastKips = footWtKips + soilOverburdenKips;
-  // Dynamic net uplift at column base (0.6D_struct + 0.6W, excluding collateral load Dc!)
-  const netUpliftReact = Math.max(0, -loads.netUpliftPsf) * bay * (state.span / 2) / 1000;
-  const stormUpliftKips = Math.max(0.5, netUpliftReact - 0.6 * wallDead);
-  const upliftSF = totalBallastKips / stormUpliftKips;
-
-  const qActualPsf = ((P + footWtKips) * 1000) / footArea;
+  const stormUpliftKips = Math.max(0, env.maxUpliftReact + gov.ot - 0.6 * (wallDead + colSelfKips));
+  const upliftResist = 0.6 * totalBallastKips;
+  const upliftSF = stormUpliftKips > 0.01 ? upliftResist / stormUpliftKips : 99;
+  const qActualPsf = ((P + footWtKips + soilOverburdenKips) * 1000) / footArea;
   const soilRatio = qActualPsf / state.s5SoilQa;
 
-  const overallPass = interRatio <= 1.0 && driftRatio <= 1.0 && rodRatio <= 1.0 && soilRatio <= 1.0 && upliftSF >= 1.4;
+  // 5. ACI 318-19 Ch. 13 footing design (fc' = 3000 psi, fy = 60 ksi, 3" cover, #5 bars)
+  const fc = 3000, fyR = 60000;
+  const hIn = T * 12, dIn = hIn - 3 - 0.625;
+  const cIn = 14; // base plate
+  const deadFrac = Math.min(1, (loads.dTrussTotal / Math.max(1, loads.trussGovGravityPsf)));
+  const Pdead = env.maxGravReact * deadFrac + wallDead + colSelfKips + leanReact * 0.4;
+  const Plive = Math.max(0, P - Pdead);
+  const Pu = 1.2 * Pdead + 1.6 * Plive;                       // kips
+  const qu = Pu / footArea;                                   // ksf (net)
+  const bo = 4 * (cIn + dIn);
+  const VuPunch = qu * (footArea - Math.pow((cIn + dIn) / 12, 2)) * 1000; // lb
+  const phiVcPunch = 0.75 * 4 * Math.sqrt(fc) * bo * dIn;
+  const punchRatio = VuPunch / phiVcPunch;
+  const cant = (B - cIn / 12) / 2;                            // ft
+  const VuOne = qu * B * Math.max(0, cant - dIn / 12) * 1000;
+  const phiVcOne = 0.75 * 2 * Math.sqrt(fc) * B * 12 * dIn;
+  const oneWayRatio = VuOne / phiVcOne;
+  const Mu = (qu * B * cant * cant) / 2;                      // kip-ft
+  const bIn = B * 12;
+  const Rn = (Mu * 12000) / (0.9 * bIn * dIn * dIn);
+  const rho = (0.85 * fc / fyR) * (1 - Math.sqrt(Math.max(0, 1 - (2 * Rn) / (0.85 * fc))));
+  const AsReq = Math.max(rho * bIn * dIn, 0.0018 * bIn * hIn);
+  const nBars = Math.max(2, Math.ceil(AsReq / 0.31));
+  const barSp = Math.min(18, 3 * hIn, Math.floor(((bIn - 6) / (nBars - 1)) * 2) / 2);
+  const footShearRatio = Math.max(punchRatio, oneWayRatio);
+  const rebarText = `#5 @ ${barSp.toFixed(1)}" O.C. E.W. (${nBars} bars)`;
+
+  // 6. ACI 318-19 Ch. 17 anchor rods under uplift: (4) 3/4" F1554 Gr.36, hef = 12", heavy hex nut
+  const nRod = 4, Ase = 0.334, futa = 58;
+  const hef = Math.min(12, hIn - 3);
+  const sRod = 10; // in, rod square in base plate
+  const phiNsa = 0.75 * nRod * Ase * futa;                    // kips (steel, ductile)
+  const Nb = (24 * Math.sqrt(fc) * Math.pow(hef, 1.5)) / 1000;
+  const edge = (bIn - sRod) / 2;
+  const ANcSide = sRod + Math.min(1.5 * hef, edge) * 2;
+  const ANc = ANcSide * ANcSide, ANco = 9 * hef * hef;
+  const psiEd = edge >= 1.5 * hef ? 1.0 : 0.7 + 0.3 * edge / (1.5 * hef);
+  const phiNcbg = 0.70 * (ANc / ANco) * psiEd * Nb;           // concrete breakout, Condition B
+  const phiNpn = 0.70 * nRod * 8 * 0.654 * fc / 1000;         // pull-out, heavy hex nut Abrg = 0.654 in^2
+  const anchorCap = Math.min(phiNsa, phiNcbg, phiNpn);
+  const Tu = stormUpliftKips / 0.6;                           // ASD 0.6W -> strength-level W
+  const anchorRatio = Tu / anchorCap;
+
+  // 7. Endwall wind columns (spaced <= 25 ft, simple span base-to-rafter, center column tallest)
+  const nEndSpaces = Math.max(2, Math.ceil(span / 25));
+  const endColSp = span / nEndSpaces;
+  const endColH = H + m.eaveDepth + (state.trussType === 'monoslope' ? m.roofRise : m.roofRise);
+  const wEnd = (q6 * ((G * 0.8 + loads.GCpi)) * endColSp) / 1000; // klf
+  const Mend = (wEnd * endColH * endColH) / 8;
+  const endDeflOf = (sec) => (5 * (0.7 * wEnd / 12) * Math.pow(endColH * 12, 4)) / (384 * E * sec.Ix);
+  const endLimit = (endColH * 12) / 120;
+  let endCol = null;
+  ['W8x24', 'W10x33', 'W12x26', 'W12x35', 'W14x30'].some(k => {
+    const sec = COL_CATALOG[k];
+    const Ma = calcAiscFlexCap(sec, girtSp * 12, 1.0).Ma;
+    const r = Math.max(Mend / Ma, endDeflOf(sec) / endLimit);
+    endCol = { key: k, sec, Ma, ratio: r, defl: endDeflOf(sec) };
+    return r <= 1.0;
+  });
+
+  const overallPass = interRatio <= 1.0 && driftRatio <= 1.0 && rodRatio <= 1.0 && soilRatio <= 1.0
+    && upliftSF >= 1.0 && footShearRatio <= 1.0 && anchorRatio <= 1.0 && endCol.ratio <= 1.0;
 
   return {
-    col, rod, H, bay, P, wColPlf, Mwind,
+    col, rod, H, bay, P, Pdead, Plive, colSelfKips, wallDead, leanReact, Mwind, Mlat, Meq, seismicGoverns,
+    gov, B2, Mr, Pc, Mc, braceFt, flex, strong, weak,
     axialRatio, bendRatio, interRatio,
-    driftIn, driftLimit, driftRatio,
-    vSidewall, braceAngle, tRod, rodRatio,
-    B, footArea, footWtKips, totalBallastKips, stormUpliftKips, upliftSF,
-    qActualPsf, soilRatio, overallPass
+    driftIn, driftLimit, driftRatio, seisDrift, seisDriftLimit, maxDriftAsd,
+    vSidewall, vWindSidewall, vSeisSidewall, bracedBays, braceAngle, tRod, rodRatio, rodGov,
+    B, footArea, footWtKips, soilOverburdenKips, frostFt, totalBallastKips, stormUpliftKips, upliftResist, upliftSF,
+    qActualPsf, soilRatio,
+    Pu, punchRatio, oneWayRatio, footShearRatio, AsReq, barSp, rebarText,
+    hef, phiNsa, phiNcbg, phiNpn, anchorCap, Tu, anchorRatio,
+    endColSp, endColH, Mend, endCol, nEndSpaces,
+    kneeShear: gov.kneeShear, baseShear: Math.max(gov.baseShear, VsAsd / 2),
+    seis, lean, overallPass
+  };
+}
+
+// ============================================================
+// LEAN-TO WING DESIGN (ASCE 7 §7.7 drift, §7.9 sliding snow, AISC Ch. F rafter, Ch. H post)
+// ============================================================
+function computeLeanTo() {
+  if (!state.leanLeft && !state.leanRight) return null;
+  const m = getMetrics();
+  const loads = computeRoofLoads();
+  const Wl = state.leanWidth;
+  const bay = state.baySpacing;
+  const highRoof = state.clearHeight + m.eaveDepth;           // top of main truss at eave
+  const attachH = state.clearHeight - 1.0;                    // lean-to rafter bears 1 ft below main bottom chord
+  const lowH = Math.min(state.leanEaveH, attachH - 0.5);
+  const leanPitch = ((attachH - lowH) / Wl) * 12;             // in/ft
+  const hr = highRoof - attachH;                              // roof step height (ft)
+
+  // Snow on the lower roof
+  const pg = state.snowPg;
+  const ps = loads.psBal;
+  const gamma = loads.gammaSnow;
+  const hb = gamma > 0 ? ps / gamma : 0;
+  const hc = Math.max(0, hr - hb);
+  let drift = { hd: 0, w: 0, pd: 0, applies: false };
+  if (pg > 0 && hc / Math.max(0.01, hb) >= 0.2) {
+    const hdLee = loads.calcHd(state.span);                   // upper roof upwind length
+    const hdWind = 0.75 * loads.calcHd(Wl);                   // lower roof upwind length
+    let hd = Math.max(hdLee, hdWind);
+    let w;
+    if (hd <= hc) w = 4 * hd;
+    else { w = Math.min(8 * hc, (4 * hd * hd) / hc); hd = hc; }
+    const pd = hd * gamma;
+    drift = { hd, w: Math.min(w, Wl), wFull: w, pd, applies: true };
+  }
+  // §7.9 sliding snow from slippery upper roof (> 1/4:12) onto the lean-to
+  const Wupper = state.trussType === 'monoslope' ? state.span : state.span / 2;
+  const slideTotalPlf = (pg > 0 && state.pitch > 0.25) ? 0.4 * loads.pf * Wupper : 0;
+  const slideWidth = Math.min(15, Wl);
+  const slidePsf = slideTotalPlf / slideWidth;
+
+  // Loads along lean-to (x = 0 at high wall), psf
+  const D = loads.dPurlinTotal + 0.6;                         // roofing + purlins + Dc + rafter self
+  const Lr = loads.LrPurlin;
+  const cases = [
+    { key: 'D + Lr', fn: () => D + Lr },
+    { key: 'D + S + drift', fn: (x) => D + ps + (drift.applies && x <= drift.w ? drift.pd * (1 - x / drift.w) : 0) },
+    { key: 'D + S + sliding', fn: (x) => D + ps + (x <= slideWidth ? slidePsf : 0) }
+  ];
+
+  // Simple-span rafter, numerical integration of shear/moment
+  const nSeg = 120, dx = Wl / nSeg;
+  let govCase = null;
+  cases.forEach(c => {
+    const w = []; for (let i = 0; i <= nSeg; i++) w.push((c.fn(i * dx) * bay) / 1000); // klf
+    let Wsum = 0, Wx = 0;
+    for (let i = 0; i < nSeg; i++) { const wi = (w[i] + w[i + 1]) / 2 * dx; Wsum += wi; Wx += wi * (i + 0.5) * dx; }
+    const Rlow = Wx / Wl, Rhigh = Wsum - Rlow;
+    let V = Rhigh, M = 0, Mmax = 0;
+    for (let i = 0; i < nSeg; i++) { const wi = (w[i] + w[i + 1]) / 2 * dx; M += V * dx - wi * dx / 2; V -= wi; Mmax = Math.max(Mmax, M); }
+    const wEq = (8 * Mmax) / (Wl * Wl);
+    if (!govCase || Mmax > govCase.Mmax) govCase = { key: c.key, Mmax, Rhigh, Rlow, wEq, Wsum };
+  });
+
+  // Auto-size lightest rafter: Ch. F with Lb = purlin spacing, deflection L/180 (live) at equivalent load
+  let rafter = null;
+  Object.keys(RAFTER_CATALOG).some(k => {
+    const sec = RAFTER_CATALOG[k];
+    const Ma = calcAiscFlexCap(sec, state.purlinSpacing * 12, 1.0).Ma;
+    const liveFrac = Math.max(0.3, 1 - (D * bay / 1000) / Math.max(0.01, govCase.wEq));
+    const defl = (5 * (govCase.wEq * liveFrac / 12) * Math.pow(Wl * 12, 4)) / (384 * 29000 * sec.Ix);
+    const lim = (Wl * 12) / 180;
+    const ratio = Math.max(govCase.Mmax / Ma, defl / lim);
+    rafter = { key: k, sec, Ma, defl, lim, ratio };
+    return ratio <= 1.0;
+  });
+
+  // Outer lean-to post: W8x24, pinned-pinned (braced by lean-to roof to main frame), wind wL^2/8
+  const post = COL_CATALOG['W8x24'];
+  const postP = govCase.Rlow + (bay * lowH * 3.5) / 1000;
+  const wPost = (loads.q6 * (loads.G * 0.8 + loads.GCpi) * bay) / 1000;
+  const postM = (wPost * lowH * lowH) / 8;
+  const postPc = Math.min(calcAiscCompCap(post.Ag, post.rx, lowH * 12).cap, calcAiscCompCap(post.Ag, post.ry, Math.min(lowH, 10) * 12).cap);
+  const postMc = calcAiscFlexCap(post, Math.min(lowH, 10) * 12, 1.0).Ma;
+  const postPr = postP / postPc;
+  const postRatio = postPr >= 0.2 ? postPr + (8 / 9) * (postM / postMc) : postPr / 2 + postM / postMc;
+
+  const pass = rafter.ratio <= 1.0 && postRatio <= 1.0;
+  return {
+    Wl, bay, highRoof, attachH, lowH, leanPitch, hr, hb, hc, drift, slidePsf, slideWidth, slideTotalPlf,
+    D, Lr, ps, govCase, rafter, post, postP, postM, postRatio,
+    highReactKips: govCase.Rhigh, pass
+  };
+}
+
+
+// ============================================================
+// PHASE D: WAREHOUSE SPECIFICS (ACI 360 SLAB, RAIN/PONDING, IBC OCCUPANCY)
+// ============================================================
+function computeWarehouseExtras() {
+  const m = getMetrics();
+  const c3 = computeStage3();
+  const s4 = computeStage4();
+
+  // 1. ACI 360 Slab-on-Grade (Westergaard interior elastic stress, fc' = 4000 psi, fr = 9*sqrt(fc') = 569 psi)
+  const h = state.slabThk || 6; // in
+  const E = 3600000; // psi (57000*sqrt(4000))
+  const mu = 0.15;
+  const k = state.subgradeK || 150; // pci
+  const lRad = Math.pow((E * Math.pow(h, 3)) / (12 * (1 - mu * mu) * k), 0.25); // radius of relative stiffness (in)
+  const fr = 9 * Math.sqrt(4000); // 569.2 psi modulus of rupture
+  const fAllow = fr / 1.7;        // 334.8 psi (ACI 360 SF = 1.7 for industrial traffic)
+
+  // Rack post load (6"x6" base plate -> equivalent radius a = sqrt(36/pi) = 3.385 in)
+  const aRack = 3.385;
+  const bRack = aRack < 1.724 * h ? Math.sqrt(1.6 * aRack * aRack + h * h) - 0.675 * h : aRack;
+  const rackStress = (0.316 * (state.rackPostKips * 1000) / (h * h)) * (4 * Math.log10(lRad / bRack) + 1.069);
+  const rackRatio = rackStress / fAllow;
+
+  // Forklift single front wheel = half of front axle load (tire contact area ~ 25 in^2 -> a = 2.82 in)
+  const pWheel = (state.forkliftKips * 1000) / 2;
+  const aWheel = 2.82;
+  const bWheel = aWheel < 1.724 * h ? Math.sqrt(1.6 * aWheel * aWheel + h * h) - 0.675 * h : aWheel;
+  const forkStress = (0.316 * pWheel / (h * h)) * (4 * Math.log10(lRad / bWheel) + 1.069);
+  const forkRatio = forkStress / fAllow;
+  const jointSpacingFt = +(h * 2.25).toFixed(1); // ACI 360 rule: 24-30x slab thickness in inches -> 2.0-2.5*h in ft
+  const slabPass = rackRatio <= 1.0 && forkRatio <= 1.0;
+
+  // 2. ASCE 7 Ch. 8 Rain Load & AISC Appendix 2 Ponding Stability (Cp + 0.9*Cs <= 0.25)
+  const ds = state.pitch >= 1 ? 0 : 2.0; // static head at scupper if flat
+  const dh = Math.min(3.5, 0.45 * (state.rainRateInHr || 3.0)); // hydraulic head (in)
+  const rainPsf = 5.2 * (ds + dh);
+  // AISC App. 2: Cp = 32*Lp*Ls^4 / (10^7 * Ip), Cs = 32*S*Lp^4 / (10^7 * Is)
+  const Ls = state.span; // primary truss span (ft)
+  const Lp = state.baySpacing; // purlin span (ft)
+  const S = state.purlinSpacing; // purlin spacing (ft)
+  const Ip = Math.max(400, 0.85 * s4.topSec.Ag * Math.pow(m.eaveDepth * 12 / 2, 2) * 2); // equivalent truss I (in^4)
+  const Is = c3.sec.Ix * 0.855; // effective Z-purlin I (in^4)
+  const Cp = (32 * Lp * Math.pow(Ls, 4)) / (1e7 * Ip);
+  const Cs = (32 * S * Math.pow(Lp, 4)) / (1e7 * Is);
+  const pondingIdx = Cp + 0.9 * Cs;
+  const pondingPass = state.pitch >= 0.5 ? true : pondingIdx <= 0.25; // sloped roofs >= 1/2:12 drain positively; App.2 checked for low-slope
+
+  // 3. IBC 1507.4.2 Roof Panel Minimum Slope Check
+  const isPbr = state.roofPanel !== 'standing';
+  const panelSlopeOk = isPbr ? state.pitch >= 0.5 : state.pitch >= 0.25;
+  const panelNote = isPbr
+    ? (state.pitch < 3 ? 'PBR @ ' + state.pitch + ':12 requires lap sealant (IBC 1507.4.2: min 1/2:12 w/ sealant, 3:12 unsealed)' : 'PBR @ ' + state.pitch + ':12 passes unsealed')
+    : 'Standing Seam @ ' + state.pitch + ':12 passes (min 1/4:12)';
+
+  // 4. IBC Ch. 3, 5, 9, 10 Occupancy, Allowable Area (Type IIB), Sprinklers & Egress
+  const isS1 = state.occType !== 'S-2';
+  const baseArea = isS1 ? 17500 : 26000; // IBC Table 506.2 Type IIB unsprinklered
+  const allowArea = state.sprinklered ? baseArea * 4 : baseArea; // SM 300% sprinkler increase
+  const ibcAreaPass = m.area <= allowArea;
+  const sprinklerReq = isS1 && m.area > 12000; // IBC 903.2.9 S-1 fire area > 12,000 sf
+  const sprinklerPass = !sprinklerReq || state.sprinklered;
+  const highPiled = state.clearHeight > 14; // IFC Ch. 32 (>12' storage)
+  const egressMaxFt = state.sprinklered ? 250 : 200; // IBC Table 1017.2 S-1
+  const diagTravelFt = Math.hypot(m.totalSpan / 2, m.length / 2);
+  const egressPass = diagTravelFt <= egressMaxFt;
+  const expJointNeeded = m.length > 300;
+
+  return {
+    h, k, lRad, fr, fAllow, rackStress, rackRatio, forkStress, forkRatio, jointSpacingFt, slabPass,
+    rainPsf, Cp, Cs, pondingIdx, pondingPass,
+    isPbr, panelSlopeOk, panelNote,
+    isS1, baseArea, allowArea, ibcAreaPass, sprinklerReq, sprinklerPass, highPiled,
+    egressMaxFt, diagTravelFt, egressPass, expJointNeeded
   };
 }
 
@@ -1224,8 +1818,9 @@ function drawTruss() {
   ctx.moveTo(ox + drawW, floorY); ctx.lineTo(ox + drawW, rightTopPx);
   ctx.stroke();
 
-  // Optional ASCE 7 Snow Drift Blanket Overlay when Snow / Drift case is active
-  if (state.loadCase === 'snow' || state.loadCase === 'drift') {
+  // Optional ASCE 7 Snow / Unbalanced Snow Blanket Overlay
+  if (state.loadCase === 'snow' || state.loadCase === 'unbalanced' || state.loadCase === 'drift') {
+    const maxSnow = Math.max(1, ...(s4.snowNodePsf || [1]));
     ctx.save();
     ctx.beginPath();
     for (let i = 0; i <= m.panels; i++) {
@@ -1237,10 +1832,8 @@ function drawTruss() {
     for (let i = m.panels; i >= 0; i--) {
       const nd = s4.fea.nodes[m.panels + 1 + i];
       const px = toPxX(nd.x), py = toPxY(nd.y);
-      const frac = i / m.panels;
-      const snowH = state.loadCase === 'drift'
-        ? 10 + (frac >= 0.5 ? (frac - 0.5) * 52 : 0)
-        : 14;
+      const sn = (s4.snowNodePsf && s4.snowNodePsf[i]) || 0;
+      const snowH = sn > 0 ? Math.max(6, (sn / maxSnow) * 44) : 0;
       ctx.lineTo(px, py - 4 - snowH);
     }
     ctx.closePath();
@@ -1621,19 +2214,21 @@ function drawStage3Deflection(c3) {
 function computeStage9() {
   const m = getMetrics();
   const c3 = computeStage3();
-  const s4 = computeStage4();
+  const env = computeStage4Envelope();
   const s5 = computeStage5();
   const s6 = computeStage6();
   const s7 = computeStage7();
+  const wh = computeWarehouseExtras();
 
-  const s3Pass = c3.stressPass && c3.deflPass;
-  const s4Pass = s4.overallPass;
-  const s5Pass = s5.overallPass;
+  const s3Pass = c3.stressPass && c3.upliftPass && c3.deflPass;
+  const s4Pass = env.pass;
+  const s5Pass = s5.overallPass && (!s5.lean || s5.lean.pass);
   const s6Pass = s6.overallPass;
-  const allEngPass = s3Pass && s4Pass && s5Pass && s6Pass;
+  const allEngPass = s3Pass && s4Pass && s5Pass && s6Pass && wh.slabPass && wh.pondingPass;
 
-  const isHighSeismic = state.s9Sdc === 'C' || state.s9Sdc === 'D';
-  const seRecommended = state.s9Sdc === 'D' || state.s9Risk === 'III';
+  const effSdc = s5.seis.sdc;
+  const isHighSeismic = effSdc === 'C' || effSdc === 'D' || state.s9Sdc === 'C' || state.s9Sdc === 'D';
+  const seRecommended = effSdc === 'D' || state.s9Sdc === 'D' || state.s9Risk === 'III';
 
   // 8-Item Municipal Plan Review Submittal Checklist
   const checklist = [
@@ -2164,46 +2759,45 @@ function computeStage7() {
   const concRate = state.s7ConcRate * mult;
   const erectRate = state.s7ErectRate * mult;
 
-  // 1. Primary Structural Steel (Trusses + Columns)
+  // 1. Primary Structural Steel (Trusses + Columns) — sum exact FEA member lengths across ALL truss types!
+  const s4 = computeStage4();
   const topPlf = HSS_PLF[state.s4Top] || 12.21;
   const botPlf = HSS_PLF[state.s4Bot] || 9.42;
   const webPlf = HSS_PLF[state.s4Web] || 5.59;
   const colPlf = COL_PLF[state.s5Col] || 26.0;
   const rodPlf = ROD_PLF[state.s5Rod] || 2.04;
 
-  // Truss top chords (sloped length * 2 halves * frameCount)
+  let topLfPerTruss = 0, botLfPerTruss = 0, webLfPerTruss = 0;
+  s4.fea.members.forEach(mem => {
+    if (mem.kind === 'Top Chord') topLfPerTruss += mem.lenFt;
+    else if (mem.kind === 'Bottom Chord') botLfPerTruss += mem.lenFt;
+    else webLfPerTruss += mem.lenFt;
+  });
   const halfSlopeLen = Math.hypot(state.span / 2, m.roofRise);
-  const topChordLf = m.frameCount * 2 * halfSlopeLen;
+  const topChordLf = m.frameCount * topLfPerTruss;
   const topChordLbs = topChordLf * topPlf;
 
-  // Truss bottom chords (flat span * frameCount)
-  const botChordLf = m.frameCount * state.span;
+  const botChordLf = m.frameCount * botLfPerTruss;
   const botChordLbs = botChordLf * botPlf;
 
-  // Truss webs (sum of actual vertical + diagonal lengths per truss)
-  const dz = state.span / m.panels;
-  let webLfPerTruss = 0;
-  for (let i = 0; i <= m.panels; i++) {
-    const z = -state.span / 2 + i * dz;
-    const hHere = m.peakDepth - (Math.abs(z) / (state.span / 2)) * m.roofRise;
-    if (i > 0 && i < m.panels) webLfPerTruss += hHere;
-    if (i < m.panels) {
-      const nextZ = z + dz;
-      const hNext = m.peakDepth - (Math.abs(nextZ) / (state.span / 2)) * m.roofRise;
-      const diagH = i < m.panels / 2 ? hNext : hHere;
-      webLfPerTruss += Math.hypot(dz, diagH);
-    }
-  }
   const webLf = m.frameCount * webLfPerTruss;
   const webLbs = webLf * webPlf;
 
-  const trussLbs = topChordLbs + botChordLbs + webLbs;
+  // Include Lean-To wing rafters + outer posts when active
+  const leanCount = (state.leanLeft ? 1 : 0) + (state.leanRight ? 1 : 0);
+  const lean = s5.lean;
+  const leanRafterLf = lean ? leanCount * m.frameCount * Math.hypot(lean.Wl, lean.attachH - lean.lowH) : 0;
+  const leanRafterLbs = lean ? leanRafterLf * (lean.rafter.sec.plf || 14) : 0;
+  const leanPostLf = lean ? leanCount * m.frameCount * lean.lowH : 0;
+  const leanPostLbs = lean ? leanPostLf * 24.0 : 0; // W8x24 outer posts
 
-  // Perimeter Columns (2 per frame * (clearHeight + eaveDepth))
-  const colCount = m.frameCount * 2;
+  const trussLbs = topChordLbs + botChordLbs + webLbs + leanRafterLbs;
+
+  // Perimeter Columns (2 per frame * (clearHeight + eaveDepth)) + Lean-To outer posts
+  const colCount = m.frameCount * 2 + leanCount * m.frameCount;
   const colLenEach = state.clearHeight + m.eaveDepth;
-  const colLf = colCount * colLenEach;
-  const colLbs = colLf * colPlf;
+  const colLf = (m.frameCount * 2) * colLenEach + leanPostLf;
+  const colLbs = (m.frameCount * 2) * colLenEach * colPlf + leanPostLbs;
 
   // Misc Steel: X-Bracing Rods, Base/Cap Plates, Purlin Clips, Fly Braces, 8% Connection Allowance
   const bracedBays = state.bays === 1 ? 1 : 2;
@@ -2417,9 +3011,9 @@ function exportBomCsv() {
 // STAGE 6: CONNECTIONS & JOINT DETAILING (AISC 360-16 CH. J & K)
 // ============================================================
 const BOLT_SPECS = {
-  '5/8': { name: '5/8" A325-N', dia: 0.625, shearCap: 7.4,  bearingCap: 18.0, holeDia: '11/16"', slotW: '11/16"', slotL: '1-1/4"' },
-  '3/4': { name: '3/4" A325-N', dia: 0.750, shearCap: 10.5, bearingCap: 21.6, holeDia: '13/16"', slotW: '13/16"', slotL: '1-1/2"' },
-  '7/8': { name: '7/8" A325-N', dia: 0.875, shearCap: 14.4, bearingCap: 25.2, holeDia: '15/16"', slotW: '15/16"', slotL: '1-3/4"' }
+  '5/8': { name: '5/8" A325-N', dia: 0.625, Ab: 0.307, shearCap: 7.4,  tensCap: 10.4, bearingCap: 18.0, holeDia: '11/16"', slotW: '11/16"', slotL: '1-1/4"' },
+  '3/4': { name: '3/4" A325-N', dia: 0.750, Ab: 0.442, shearCap: 10.5, tensCap: 14.9, bearingCap: 21.6, holeDia: '13/16"', slotW: '13/16"', slotL: '1-1/2"' },
+  '7/8': { name: '7/8" A325-N', dia: 0.875, Ab: 0.601, shearCap: 14.4, tensCap: 20.3, bearingCap: 25.2, holeDia: '15/16"', slotW: '15/16"', slotL: '1-3/4"' }
 };
 
 function computeStage6() {
@@ -2471,11 +3065,19 @@ function computeStage6() {
   const shearCapKsi = (0.60 * FyChord) / Omega; // 0.60 * 50 / 1.67 = 17.96 ksi
   const punchRatio = shearDemandKsi / shearCapKsi;
 
-  // 3. Truss-to-Column Seating (AISC Chapter J3):
-  const reactionR = Math.abs(s4.reactionKips); // kips (15.75 kips gravity, 6.3 kips uplift)
+  // 3. Truss-to-Column Seating Bolts (AISC J3.7 Combined Uplift Tension + Lateral Knee Shear)
+  // Gravity bears directly on cap plate; bolts resist 0.6D+0.6W uplift tension + portal knee shear!
+  const env = computeStage4Envelope();
+  const reactionR = Math.max(env.maxGravReact, Math.abs(s4.reactionKips)); // bearing reaction for cap plate
   const boltCount = 4;
   const boltGroupShearCap = boltCount * bolt.shearCap;
-  const boltRatio = reactionR / boltGroupShearCap;
+  const boltGroupTensCap = boltCount * bolt.tensCap;
+  const boltTensDemand = env.maxUpliftReact; // kips uplift across 4 bolts
+  const boltShearDemand = s5.kneeShear || 0; // kips lateral knee shear across 4 bolts
+  const rv = boltShearDemand / boltGroupShearCap;
+  const rt = boltTensDemand / boltGroupTensCap;
+  // AISC Eq. J3-3b linear interaction (ASD): f_t / F'_nt <= 1.0, approximated cleanly by max(rv, rt, (rv + rt) / 1.3)
+  const boltRatio = Math.max(rv, rt, (rv + rt) / 1.3);
 
   // 4. Stiffened Cap Plate Bending (AISC Chapter J4)
   const capArm = 1.75; // inches
@@ -2494,7 +3096,7 @@ function computeStage6() {
     B, bb, beta, chordT,
     Pn_plast_nominal, Pn_plast_asd, plastRatio,
     shearDemandKsi, shearCapKsi, punchRatio,
-    bolt, boltCount, reactionR, boltGroupShearCap, boltRatio,
+    bolt, boltCount, reactionR, boltGroupShearCap, boltGroupTensCap, boltTensDemand, boltShearDemand, boltRatio,
     capThk, capArm, M_cap, capRatio,
     overallPass
   };
@@ -3201,12 +3803,14 @@ function updateUI() {
 
   // Stage 4 Live AISC 360-16 Truss Code Verification UI
   const s4 = computeStage4();
+  const env = computeStage4Envelope();
+  const wh = computeWarehouseExtras();
   document.getElementById('val-s4-case').textContent = s4.isGravity ? 'D + Lr' : '0.6D + 0.6W';
   document.getElementById('val-s4-brace').textContent = state.s4Braced ? "Braced @ 15'" : `Unbraced (${state.span}')`;
 
   const s4Badge = document.getElementById('s4-overall-badge');
-  s4Badge.textContent = s4.overallPass ? 'SAFE' : 'FAIL';
-  s4Badge.className = `badge-mini ${s4.overallPass ? 'pass' : 'fail'}`;
+  s4Badge.textContent = (s4.overallPass && env.pass) ? 'SAFE' : 'FAIL';
+  s4Badge.className = `badge-mini ${(s4.overallPass && env.pass) ? 'pass' : 'fail'}`;
 
   const setGauge = (valId, barId, ratio) => {
     const pct = Math.round(ratio * 100);
@@ -3226,6 +3830,24 @@ function updateUI() {
 
   setGauge('s4-web-util', 's4-web-bar', s4.webUtil);
   document.getElementById('s4-web-sub').textContent = `${s4.endDiagForce >= 0 ? '+' : ''}${s4.endDiagForce.toFixed(1)}k / ${s4.webCap.toFixed(1)}k • KL/r = ${Math.round(s4.webKLr)}`;
+
+  const s4DeflBar = document.getElementById('s4-defl-bar');
+  if (s4DeflBar) {
+    setGauge('s4-defl-util', 's4-defl-bar', Math.max(s4.deflUtil, s4.spreadUtil));
+    const spreadNote = state.trussType === 'scissor' ? ` • Spread ${s4.spread.toFixed(2)}"` : '';
+    document.getElementById('s4-defl-sub').textContent = `Δ_live = ${s4.deflLive.toFixed(2)}" ≤ ${s4.liveLim.toFixed(2)}" (Tot ${s4.deflTotal.toFixed(2)}")${spreadNote}`;
+    const envEl = document.getElementById('s4-env-summary');
+    if (envEl) {
+      const govLabel = env.gov ? `${STAGE4_CASE_LABELS[env.gov.case] || env.gov.case} F${env.gov.frame}` : '';
+      envEl.textContent = `${env.pass ? 'PASS' : 'FAIL'} ${Math.round(env.govUtil * 100)}% (${govLabel})`;
+      envEl.className = `mono-val ${env.pass ? 'text-emerald' : 'text-amber'}`;
+    }
+    const pNoteEl = document.getElementById('s4-panel-note');
+    if (pNoteEl) {
+      pNoteEl.textContent = `${wh.isPbr && state.pitch < 3 ? 'Sealant Req' : 'OK'} • Pond ${wh.pondingIdx.toFixed(2)}`;
+      pNoteEl.className = `mono-val ${wh.pondingPass ? 'text-emerald' : 'text-amber'}`;
+    }
+  }
 
   const uAlert = document.getElementById('s4-uplift-alert');
   if (s4.isGravity) {
@@ -3253,11 +3875,18 @@ function updateUI() {
   document.getElementById('val-collateral').textContent = `${state.collateralPsf} psf`;
   document.getElementById('val-roof-live').textContent = `${state.roofLivePsf} psf`;
   document.getElementById('val-wind-v').textContent = `${state.windSpeedMph} mph`;
+  const encEl = document.getElementById('val-enclosure');
+  if (encEl) encEl.textContent = `Exp ${state.exposure} • ${state.enclosure === 'partial' ? 'Partial' : 'Encl'}`;
+  const sdsEl = document.getElementById('val-sds');
+  if (sdsEl) sdsEl.textContent = `${state.sds.toFixed(2)}g (SDC ${s5.seis.sdc})`;
+  const rpEl = document.getElementById('val-roof-panel');
+  if (rpEl) rpEl.textContent = state.roofPanel === 'standing' ? 'Standing' : (state.pitch < 3 ? 'PBR+Seal' : 'PBR');
   const caseLabels = {
     gravity: `D+Lr (${s4.psf.toFixed(1)} psf)`,
     uplift: `0.6D+0.6W (${s4.psf.toFixed(1)} psf)`,
     snow: `D+S (${s4.psf.toFixed(1)} psf)`,
-    drift: `D+S_drift (${s4.psf.toFixed(1)} psf)`
+    unbalanced: `D+S_unbal (${s4.psf.toFixed(1)} psf)`,
+    drift: `D+S_unbal (${s4.psf.toFixed(1)} psf)`
   };
   document.getElementById('val-s4-case').textContent = caseLabels[state.loadCase] || 'D + Lr';
   document.getElementById('val-s4-frame-trib').textContent = `${s4.trib}' Trib`;
@@ -3288,31 +3917,62 @@ function updateUI() {
 
   document.getElementById('val-s5-soil').textContent = `${state.s5SoilQa.toLocaleString()} psf`;
   document.getElementById('val-s5-foot').textContent = `${s5.B.toFixed(1)}' × ${s5.B.toFixed(1)}'`;
+  const cbEl = document.getElementById('val-s5-cbrace');
+  if (cbEl) cbEl.textContent = state.s5ColBrace === 'every' ? `Every (${s5.braceFt.toFixed(1)}')` : (state.s5ColBrace === 'alt' ? `Alt (${s5.braceFt.toFixed(1)}')` : `None (${s5.H}')`);
+  const dlEl = document.getElementById('val-s5-dlim');
+  if (dlEl) dlEl.textContent = `H/${state.s5DriftLim}`;
+  const frEl = document.getElementById('val-s5-frost');
+  if (frEl) frEl.textContent = `${state.s5FrostIn}"`;
+  const slEl = document.getElementById('val-slab-loads');
+  if (slEl) slEl.textContent = `${state.rackPostKips}k / ${state.slabThk}"`;
+  const ocEl = document.getElementById('val-occ');
+  if (ocEl) ocEl.textContent = `${state.occType} • ${state.sprinklered ? 'Sprk' : 'No Sprk'}`;
 
   const s5Badge = document.getElementById('s5-overall-badge');
-  s5Badge.textContent = s5.overallPass ? 'SAFE' : 'FAIL';
-  s5Badge.className = `badge-mini ${s5.overallPass ? 'pass' : 'fail'}`;
+  const s5AllOk = s5.overallPass && (!s5.lean || s5.lean.pass);
+  s5Badge.textContent = s5AllOk ? 'SAFE' : 'FAIL';
+  s5Badge.className = `badge-mini ${s5AllOk ? 'pass' : 'fail'}`;
 
   setGauge('s5-inter-val', 's5-inter-bar', s5.interRatio);
-  document.getElementById('s5-inter-sub').textContent = `Axial ${Math.round(s5.axialRatio * 100)}% + Bending ${Math.round(s5.bendRatio * 100)}% ≤ 100%`;
+  document.getElementById('s5-inter-sub').textContent = `H1-1: P=${s5.P.toFixed(1)}/${s5.Pc.toFixed(0)}k, M=${s5.Mr.toFixed(1)}/${s5.Mc.toFixed(0)}k-ft (B2=${s5.B2.toFixed(2)})`;
 
   setGauge('s5-drift-val', 's5-drift-bar', s5.driftRatio);
-  document.getElementById('s5-drift-sub').textContent = `Δ = ${s5.driftIn.toFixed(2)}" ≤ ${s5.driftLimit.toFixed(2)}" (H/240)`;
+  document.getElementById('s5-drift-sub').textContent = `Δ = ${s5.driftIn.toFixed(2)}" ≤ ${s5.driftLimit.toFixed(2)}" (H/${state.s5DriftLim} @ 0.42W)`;
 
   setGauge('s5-rod-val', 's5-rod-bar', s5.rodRatio);
-  document.getElementById('s5-rod-sub').textContent = `T = ${s5.tRod.toFixed(1)}k / ${s5.rod.cap.toFixed(1)}k (Bays 1 & 4)`;
+  document.getElementById('s5-rod-sub').textContent = `T = ${s5.tRod.toFixed(1)}k / ${s5.rod.cap.toFixed(1)}k (${s5.rodGov})`;
 
   setGauge('s5-soil-val', 's5-soil-bar', s5.soilRatio);
   document.getElementById('s5-soil-sub').textContent = `${Math.round(s5.qActualPsf).toLocaleString()} psf ≤ ${state.s5SoilQa.toLocaleString()} psf (${s5.B.toFixed(1)}'×${s5.B.toFixed(1)}')`;
 
   const s5UpAlert = document.getElementById('s5-uplift-alert');
-  const upOk = s5.upliftSF >= 1.4;
+  const upOk = s5.upliftSF >= 1.0 && s5.anchorRatio <= 1.0;
   s5UpAlert.className = `s3-alert ${upOk ? '' : 'fail'}`;
   s5UpAlert.innerHTML = upOk
-    ? `<strong>UPLIFT BALLAST PASS (${s5.upliftSF.toFixed(2)}&times;):</strong> Footing + soil weight (${s5.totalBallastKips.toFixed(1)}k) safely resists ${s5.stormUpliftKips.toFixed(1)}k storm uplift.`
-    : `<strong>UPLIFT BALLAST LOW (${s5.upliftSF.toFixed(2)}&times; &lt; 1.4&times;):</strong> Increase spread footing width B to add dead-weight ballast!`;
+    ? `<strong>UPLIFT &amp; ANCHORS PASS (${s5.upliftSF.toFixed(2)}&times;):</strong> 0.6D ballast (${s5.upliftResist.toFixed(1)}k) &ge; ${s5.stormUpliftKips.toFixed(1)}k uplift; anchors ${Math.round(s5.anchorRatio * 100)}%.`
+    : `<strong>UPLIFT / ANCHOR FAIL:</strong> 0.6D ballast ${s5.upliftResist.toFixed(1)}k vs ${s5.stormUpliftKips.toFixed(1)}k (anchors ${Math.round(s5.anchorRatio * 100)}%) — widen footing or frost depth!`;
 
-  document.getElementById('s5-col-head-badge').textContent = `P = ${s5.P.toFixed(1)}k • M = ${s5.Mwind.toFixed(1)} kip-ft • Δ = ${s5.driftIn.toFixed(2)}"`;
+  const aciEl = document.getElementById('s5-prop-aci');
+  if (aciEl) {
+    aciEl.textContent = `Shear ${Math.round(s5.footShearRatio * 100)}% • Anch ${Math.round(s5.anchorRatio * 100)}%`;
+    aciEl.className = `mono-val ${(s5.footShearRatio <= 1 && s5.anchorRatio <= 1) ? 'text-emerald' : 'text-amber'}`;
+    document.getElementById('s5-prop-rebar').textContent = s5.rebarText;
+    document.getElementById('s5-prop-endcol').textContent = `${s5.endCol.sec.name} (${Math.round(s5.endCol.ratio * 100)}%)`;
+    document.getElementById('s5-prop-seis').textContent = `SDC ${s5.seis.sdc} • V=${s5.seis.VlongKips.toFixed(1)}k (Cs=${s5.seis.CsLong.toFixed(3)})`;
+    const lnEl = document.getElementById('s5-prop-lean');
+    lnEl.textContent = s5.lean
+      ? `${s5.lean.rafter.sec.name} (${Math.round(s5.lean.rafter.ratio * 100)}%, ${s5.lean.govCase.key})`
+      : 'Off';
+    const sbEl = document.getElementById('s5-prop-slab');
+    sbEl.textContent = `${wh.h}" ${wh.slabPass ? 'PASS' : 'FAIL'} (Rack ${Math.round(wh.rackRatio * 100)}%, ${wh.jointSpacingFt}' jts)`;
+    sbEl.className = `mono-val ${wh.slabPass ? 'text-emerald' : 'text-amber'}`;
+    const ibcEl = document.getElementById('s5-prop-ibc');
+    const ibcOk = wh.ibcAreaPass && wh.sprinklerPass && wh.egressPass;
+    ibcEl.textContent = `${state.occType} IIB ${ibcOk ? 'PASS' : (!wh.sprinklerPass ? 'SPRK REQ' : 'AREA/EGR')}`;
+    ibcEl.className = `mono-val ${ibcOk ? 'text-emerald' : 'text-amber'}`;
+  }
+
+  document.getElementById('s5-col-head-badge').textContent = `P = ${s5.P.toFixed(1)}k • M = ${s5.Mr.toFixed(1)} kip-ft • Δ = ${s5.driftIn.toFixed(2)}"`;
   document.getElementById('s5-foot-head-badge').textContent = `q = ${Math.round(s5.qActualPsf).toLocaleString()} psf ≤ ${state.s5SoilQa.toLocaleString()} psf • Uplift SF = ${s5.upliftSF.toFixed(2)}×`;
 
   // Stage 3 Live Code Verification UI
@@ -3323,7 +3983,7 @@ function updateUI() {
   document.getElementById('val-s3-cont').textContent = c3.isCont ? "3.5' Lapped" : 'Simple Span';
   document.getElementById('val-s3-spacing').textContent = `${c3.s.toFixed(1)} ft`;
 
-  const overallPass = c3.stressPass && c3.deflPass;
+  const overallPass = c3.stressPass && c3.upliftPass && c3.deflPass;
   const ovBadge = document.getElementById('s3-overall-badge');
   ovBadge.textContent = overallPass ? 'PASS' : 'FAIL';
   ovBadge.className = `badge-mini ${overallPass ? 'pass' : 'fail'}`;
@@ -3335,12 +3995,17 @@ function updateUI() {
   sBar.className = `meter-fill ${sPct > 100 ? 'fail' : (sPct > 80 ? 'warn' : 'pass')}`;
   document.getElementById('s3-stress-sub').textContent = `f_b = ${c3.fb.toFixed(1)} ksi ${c3.stressPass ? '≤' : '>'} 30.0 ksi (${c3.govCase}: ${c3.psf.toFixed(1)} psf)`;
 
+  if (document.getElementById('s3-uplift-bar')) {
+    setGauge('s3-uplift-val', 's3-uplift-bar', c3.upliftRatio);
+    document.getElementById('s3-uplift-sub').textContent = `f_b = ${c3.fbUp.toFixed(1)} ksi ${c3.upliftPass ? '≤' : '>'} ${c3.FbUplift.toFixed(1)} ksi (R=${c3.R.toFixed(2)}, ${c3.upPsf.toFixed(1)} psf)`;
+  }
+
   const dPct = Math.round(c3.deflRatio * 100);
   document.getElementById('s3-defl-val').textContent = `${dPct}%`;
   const dBar = document.getElementById('s3-defl-bar');
   dBar.style.width = `${Math.min(100, dPct)}%`;
   dBar.className = `meter-fill ${dPct > 100 ? 'fail' : (dPct > 85 ? 'warn' : 'pass')}`;
-  document.getElementById('s3-defl-sub').textContent = `Δ = ${c3.defl.toFixed(2)}" ${c3.deflPass ? '≤' : '>'} ${c3.activeLimit.toFixed(2)}" (L/${c3.lOver})`;
+  document.getElementById('s3-defl-sub').textContent = `Δ = ${c3.defl.toFixed(2)}" ${c3.deflPass ? '≤' : '>'} ${c3.activeLimit.toFixed(2)}" (${c3.limitLabel})`;
 
   const pAlert = document.getElementById('s3-ponding-alert');
   pAlert.className = `s3-alert ${c3.deflPass ? '' : 'fail'}`;
@@ -3432,7 +4097,7 @@ function updateUI() {
   document.getElementById('s6-punch-sub').textContent = `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi ${s6.punchRatio <= 1 ? '≤' : '>'} ${s6.shearCapKsi.toFixed(1)} ksi (${s6.punchRatio <= 1 ? 'Shear Safe' : 'FAIL'})`;
 
   setGauge('s6-bolt-val', 's6-bolt-bar', s6.boltRatio);
-  document.getElementById('s6-bolt-sub').textContent = `V = ${s6.reactionR.toFixed(1)} kips ${s6.boltRatio <= 1 ? '≤' : '>'} ${s6.boltGroupShearCap.toFixed(1)} kips (${s6.boltCount}× ${s6.bolt.name})`;
+  document.getElementById('s6-bolt-sub').textContent = `T = ${s6.boltTensDemand.toFixed(1)}k / ${s6.boltGroupTensCap.toFixed(1)}k • V = ${s6.boltShearDemand.toFixed(1)}k / ${s6.boltGroupShearCap.toFixed(1)}k`;
 
   document.getElementById('s6-prop-weld').textContent = `${s6.weldSizeFrac} Fillet E70XX`;
   document.getElementById('s6-prop-wcap').textContent = `${s6.weldUnitCap.toFixed(2)} kip/in (ASD)`;
@@ -3759,6 +4424,19 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('param-collateral').addEventListener('input', e => { state.collateralPsf = +e.target.value; updateUI(); });
   document.getElementById('param-roof-live').addEventListener('input', e => { state.roofLivePsf = +e.target.value; updateUI(); });
   document.getElementById('param-wind-v').addEventListener('input', e => { state.windSpeedMph = +e.target.value; updateUI(); });
+  bindSegmented('exposure-group', val => { state.exposure = val; });
+  bindSegmented('enclosure-group', val => { state.enclosure = val; });
+  bindSegmented('roof-panel-group', val => { state.roofPanel = val; });
+  bindSegmented('s5-cbrace-group', val => { state.s5ColBrace = val; });
+  bindSegmented('s5-dlim-group', val => { state.s5DriftLim = +val; });
+  bindSegmented('slab-thk-group', val => { state.slabThk = +val; });
+  bindSegmented('occ-type-group', val => { state.occType = val; });
+  document.getElementById('param-sds').addEventListener('input', e => { state.sds = +e.target.value; state.sd1 = +(state.sds * 0.43).toFixed(2); updateUI(); });
+  document.getElementById('toggle-unheated').addEventListener('change', e => { state.unheated = e.target.checked; updateUI(); });
+  document.getElementById('toggle-ceiling').addEventListener('change', e => { state.ceiling = e.target.checked; updateUI(); });
+  document.getElementById('param-frost').addEventListener('input', e => { state.s5FrostIn = +e.target.value; updateUI(); });
+  document.getElementById('param-rack-post').addEventListener('input', e => { state.rackPostKips = +e.target.value; updateUI(); });
+  document.getElementById('toggle-sprinklered').addEventListener('change', e => { state.sprinklered = e.target.checked; updateUI(); });
   document.getElementById('s4-frame-select').addEventListener('change', e => { state.selectedFrame = +e.target.value; updateUI(); });
   document.getElementById('param-frame-rtu').addEventListener('input', e => {
     const fIdx = Math.min(state.selectedFrame, getMetrics().frameCount);
