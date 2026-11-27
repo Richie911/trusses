@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Warehouse Structural Concept Explorer (60' x 100')</title>
+  <link rel="stylesheet" href="styles.css">
+  <!-- Three.js and OrbitControls for 3D View -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+  <header>
+    <div class="logo">
+      <span class="icon">🏗️</span>
+      <div>
+        <h1>Warehouse Structural Concept Explorer</h1>
+        <p class="subtitle">American Standard: 60' Span &times; 100' Length &times; 20' Clear Height</p>
+      </div>
+    </div>
+    <div class="nav-tabs">
+      <button class="tab-btn active" data-tab="tab-3d">3D Model</button>
+      <button class="tab-btn" data-tab="tab-plan">Plan & Tributary Widths</button>
+      <button class="tab-btn" data-tab="tab-truss">Truss Cross-Section</button>
+      <button class="tab-btn" data-tab="tab-purlin">Z-Purlin & Nesting</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: 3D MODEL -->
+    <section id="tab-3d" class="tab-content active">
+      <div class="viewer-container">
+        <div id="three-canvas-container"></div>
+        <div class="controls-overlay">
+          <h3>3D Visual Controls</h3>
+          <label><input type="checkbox" id toggle id="toggle-roof" checked> Roof Sheeting (Translucent)</label>
+          <label><input type="checkbox" id="toggle-purlins" checked> Z-Purlins (Every 5')</label>
+          <label><input type="checkbox" id="toggle-trusses" checked> Trusses & Columns</label>
+          <label><input type="checkbox" id="toggle-trib"> Highlight Tributary Bays</label>
+          <div class="legend">
+            <div><span class="dot endwall"></span> Endwall Frames (1 & 5)</div>
+            <div><span class="dot interior"></span> Interior Frames (2, 3, 4)</div>
+            <div><span class="dot purlin"></span> Z-Purlins (25' bays)</div>
+          </div>
+          <p class="hint">💡 Left Click + Drag to rotate | Right Click to pan | Scroll to zoom</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PLAN VIEW & TRIBUTARY WIDTHS -->
+    <section id="tab-plan" class="tab-content">
+      <div class="dual-panel">
+        <div class="canvas-panel">
+          <canvas id="plan-canvas" width="800" height="520"></canvas>
+        </div>
+        <div class="info-panel">
+          <h2>Tributary Width & Load Distribution</h2>
+          <div class="card highlight-card">
+            <h4 id="frame-info-title">Hover over or click a Frame</h4>
+            <p id="frame-info-desc">Move your cursor over Frame 1, 2, 3, 4, or 5 to see why interior frames carry twice as much load as endwall frames.</p>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="num">100 ft</span>
+              <span class="label">Total Length</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">60 ft</span>
+              <span class="label">Total Span</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">4 Bays</span>
+              <span class="label">@ 25 ft each</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">5 Frames</span>
+              <span class="label">3 Int / 2 End</span>
+            </div>
+          </div>
+          <div class="explanation">
+            <h3>Why 25' Bays?</h3>
+            <p>Cold-formed steel Z-purlins reach peak structural economy between <strong>20 ft and 30 ft</strong>. At 25 ft, an 8" or 9.5" purlin carries dead, snow, and live loads without excessive deflection or requiring secondary intermediate bridging.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TRUSS ELEVATION -->
+    <section id="tab-truss" class="tab-content">
+      <div class="dual-panel">
+        <div class="canvas-panel">
+          <canvas id="truss-canvas" width="850" height="520"></canvas>
+        </div>
+        <div class="info-panel">
+          <h2>Truss Profile: 1:12 Pitch & Nodes</h2>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="num">20 ft</span>
+              <span class="label">Clear Height</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">2.5 ft</span>
+              <span class="label">Eave Depth</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">5.0 ft</span>
+              <span class="label">Ridge Peak Depth</span>
+            </div>
+            <div class="stat-box">
+              <span class="num">1 : 12</span>
+              <span class="label">Roof Pitch</span>
+            </div>
+          </div>
+          <div class="card">
+            <h4>Golden Rule of Truss Design</h4>
+            <p>Notice how every single purlin (orange dot) sits <strong>directly on a truss joint (node)</strong>. If a purlin sits between nodes, it introduces local bending moments ($M$) into the top chord, requiring much thicker and heavier steel!</p>
+          </div>
+          <div class="card">
+            <h4>Forces Under Gravity</h4>
+            <p><strong>Top Chord (Sloped):</strong> In <span style="color:#ef4444; font-weight:bold;">COMPRESSION</span> (wants to buckle outward — purlins brace it every 5 ft).</p>
+            <p><strong>Bottom Chord (Flat):</strong> In <span style="color:#3b82f6; font-weight:bold;">TENSION</span> (holds the frame together like a tie-rod).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Z-PURLIN & NESTING -->
+    <section id="tab-purlin" class="tab-content">
+      <div class="dual-panel">
+        <div class="canvas-panel">
+          <canvas id="purlin-canvas" width="800" height="520"></canvas>
+        </div>
+        <div class="info-panel">
+          <h2>What is an 8" or 9.5" Z-Purlin?</h2>
+          <div class="card">
+            <h4>The "Depth" Dimension</h4>
+            <p>The "8-inch" or "9.5-inch" designation is the <strong>vertical web height ($d$)</strong>. Just like a wooden board on edge, more vertical height provides exponential resistance to vertical bending ($I_x \propto d^3$).</p>
+          </div>
+          <div class="card">
+            <h4>The "Nesting / Lapping" Magic</h4>
+            <p>Unlike I-beams or tubes, Z-profiles have unequal or angled flanges. Two 25-ft purlins meeting over an interior frame can slide directly inside one another for a 2–3 ft overlap.</p>
+            <p>When bolted together, this creates a <strong>Continuous Multi-Span Beam</strong>, cutting sagging and steel weight by up to <strong>40%</strong> compared to simple span beams.</p>
+          </div>
+          <div class="btn-group">
+            <button id="btn-toggle-nest" class="action-btn">Toggle Nesting / Exploded View</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Antigravity Structural Engineering Learning Environment &bull; Building: 60' &times; 100' Industrial Warehouse &bull; Step 1 Concept Visualizer</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
