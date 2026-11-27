@@ -173,17 +173,63 @@
           </label>
         </div>
 
-        <!-- TRUSS LOAD CASE CONTROLS (Visible in Truss Tab) -->
+        <!-- STAGE 4: TRUSS SIZING & LOAD CASE CONTROLS (Visible in Truss Tab) -->
         <div class="sidebar-section hidden" id="section-truss-loads">
           <div class="section-header">
-            <span>Load Case Analysis</span>
+            <span>Stage 4: Truss Sizing</span>
+            <span class="unit-tag">AISC 360</span>
           </div>
-          <div class="segmented-control" id="load-case-group">
-            <button type="button" class="seg-btn active" data-val="gravity">Gravity</button>
-            <button type="button" class="seg-btn" data-val="uplift">Wind Uplift</button>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Load Combination</label>
+              <span class="mono-val" id="val-s4-case">D + Lr</span>
+            </div>
+            <div class="segmented-control" id="load-case-group">
+              <button type="button" class="seg-btn active" data-val="gravity">Gravity</button>
+              <button type="button" class="seg-btn" data-val="uplift">Wind Uplift</button>
+            </div>
           </div>
+
+          <div class="control-group">
+            <div class="control-label"><label for="s4-top-select">Top Chord (A500 Gr C)</label></div>
+            <select id="s4-top-select" class="cad-select">
+              <option value="4x4x1/4" selected>HSS 4&times;4&times;1/4 (96.0k Cap) ★</option>
+              <option value="4x4x3/16">HSS 4&times;4&times;3/16 (71.2k Cap)</option>
+              <option value="5x5x3/16">HSS 5&times;5&times;3/16 (104.5k Cap)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label"><label for="s4-bot-select">Bottom Chord (A500 Gr C)</label></div>
+            <select id="s4-bot-select" class="cad-select">
+              <option value="4x4x3/16" selected>HSS 4&times;4&times;3/16 (77.4k Cap) ★</option>
+              <option value="4x4x1/4">HSS 4&times;4&times;1/4 (101.1k Cap)</option>
+              <option value="3x3x3/16">HSS 3&times;3&times;3/16 (56.7k Cap)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label"><label for="s4-web-select">Web Diagonals / Verticals</label></div>
+            <select id="s4-web-select" class="cad-select">
+              <option value="2.5x2.5x3/16" selected>HSS 2.5&times;2.5&times;3/16 (32.0k) ★</option>
+              <option value="3x3x1/8">HSS 3&times;3&times;1/8 (26.5k)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Bottom Chord Fly Bracing</label>
+              <span class="mono-val" id="val-s4-brace">Unbraced</span>
+            </div>
+            <div class="segmented-control" id="s4-brace-group">
+              <button type="button" class="seg-btn active" data-val="unbraced">Unbraced</button>
+              <button type="button" class="seg-btn" data-val="braced">Braced @ 15'</button>
+            </div>
+          </div>
+
           <p class="helper-note" id="load-case-note">
-            Downward dead &amp; snow loads put the top chord in <strong>compression</strong> and bottom chord in <strong>tension</strong>.
+            Gravity (21 psf &rarr; 525 plf): Top chord in <strong>compression</strong>, bottom chord in <strong>tension</strong>. Hover any member to inspect FEA forces.
           </p>
         </div>
 
@@ -275,9 +321,13 @@
         <section id="view-truss" class="viewport-pane">
           <canvas id="truss-canvas" class="cad-canvas"></canvas>
           <div class="hud-top-left">
-            <div class="hud-pill"><span class="dot dot-red"></span> Compression</div>
-            <div class="hud-pill"><span class="dot dot-blue"></span> Tension</div>
-            <div class="hud-pill"><span class="dot dot-amber"></span> Purlin Bearing Node</div>
+            <div class="hud-pill"><span class="dot dot-red"></span> Compression (&minus;kips)</div>
+            <div class="hud-pill"><span class="dot dot-blue"></span> Tension (+kips)</div>
+            <div class="hud-pill"><span class="dot dot-amber"></span> Purlin Load Node</div>
+            <div class="hud-pill"><span class="dot dot-emerald"></span> Reaction / Fly Brace</div>
+          </div>
+          <div class="hud-member-bar" id="truss-member-hud">
+            Hover or click any truss chord or web diagonal to inspect live AISC 360-16 forces &amp; utilization
           </div>
         </section>
 
@@ -325,6 +375,51 @@
               <span class="kpi-label">Total Frames</span>
               <span class="kpi-value mono-val" id="kpi-frames">5</span>
             </div>
+          </div>
+        </div>
+
+        <!-- STAGE 4: AISC 360-16 TRUSS CODE CHECKS (Visible in Truss Tab) -->
+        <div class="sidebar-section hidden" id="inspector-stage4-card">
+          <div class="section-header">
+            <span>AISC 360-16 Truss Checks</span>
+            <span class="badge-mini pass" id="s4-overall-badge">SAFE</span>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>1. Top Chord Buckling (E3)</span>
+              <strong class="mono-val" id="s4-top-util">49.4%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s4-top-bar" style="width:49%;"></div></div>
+            <div class="check-sub mono-val" id="s4-top-sub">-47.4k / 96.0k &bull; KL/r = 39.7</div>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>2. Bottom Chord Yield (D2)</span>
+              <strong class="mono-val" id="s4-bot-util">61.1%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s4-bot-bar" style="width:61%;"></div></div>
+            <div class="check-sub mono-val" id="s4-bot-sub">+47.3k / 77.4k (Pure Tension)</div>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>3. End Web Diagonal Shear</span>
+              <strong class="mono-val" id="s4-web-util">78.1%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s4-web-bar" style="width:78%;"></div></div>
+            <div class="check-sub mono-val" id="s4-web-sub">25.0k / 32.0k (V = 15.75k)</div>
+          </div>
+
+          <div class="s3-alert" id="s4-uplift-alert">
+            <strong>GRAVITY MODE:</strong> Bottom chord is in pure tension. Switch to <em>Wind Uplift</em> to test compression reversal!
+          </div>
+
+          <div class="shortcut-box" id="s4-shortcut-box">
+            <div class="shortcut-title">Method of Sections Shortcut</div>
+            <div class="mono-val" id="s4-shortcut-eq">M_max = wL&sup2;/8 = 236.3 kip-ft</div>
+            <div class="mono-val text-sky" id="s4-shortcut-force">Chord Force = M / 5.0' = 47.3 kips</div>
           </div>
         </div>
 

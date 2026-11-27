@@ -17,6 +17,12 @@ const state = {
   // Stage 3: Secondary Framing (Purlins & Girts)
   s3Mode: 'purlin',      // 'purlin' | 'girt'
   s3Cont: 'continuous',  // 'continuous' | 'simple'
+  // Stage 4: Primary Truss (AISC 360-16)
+  s4Top: '4x4x1/4',
+  s4Bot: '4x4x3/16',
+  s4Web: '2.5x2.5x3/16',
+  s4Braced: false,
+  hoveredTrussMember: null,
   layers: {
     trusses: true,
     purlins: true,
@@ -94,6 +100,91 @@ function getMetrics() {
   const purlinLines = panels + 1;
   const area = state.span * length;
   return { length, frameCount, interiorCount, halfSpan, roofRise, eaveDepth, peakDepth, panels, purlinLines, area };
+}
+
+// AISC 360-16 Hollow Structural Section (HSS) Catalogs (ASTM A500 Gr C, Fy = 50 ksi)
+const HSS_TOP = {
+  '4x4x1/4':  { name: 'HSS 4×4×1/4',  Ag: 3.37, r: 1.51, cap: 96.0 },
+  '4x4x3/16': { name: 'HSS 4×4×3/16', Ag: 2.58, r: 1.54, cap: 71.2 },
+  '5x5x3/16': { name: 'HSS 5×5×3/16', Ag: 3.32, r: 1.95, cap: 104.5 }
+};
+const HSS_BOT = {
+  '4x4x3/16': { name: 'HSS 4×4×3/16', Ag: 2.58, r: 1.54, tensCap: 77.4 },
+  '4x4x1/4':  { name: 'HSS 4×4×1/4',  Ag: 3.37, r: 1.51, tensCap: 101.1 },
+  '3x3x3/16': { name: 'HSS 3×3×3/16', Ag: 1.89, r: 1.13, tensCap: 56.7 }
+};
+const HSS_WEB = {
+  '2.5x2.5x3/16': { name: 'HSS 2.5×2.5×3/16', Ag: 1.55, cap: 32.0 },
+  '3x3x1/8':      { name: 'HSS 3×3×1/8',      Ag: 1.34, cap: 26.5 }
+};
+
+function computeStage4() {
+  const m = getMetrics();
+  const topSec = HSS_TOP[state.s4Top] || HSS_TOP['4x4x1/4'];
+  const botSec = HSS_BOT[state.s4Bot] || HSS_BOT['4x4x3/16'];
+  const webSec = HSS_WEB[state.s4Web] || HSS_WEB['2.5x2.5x3/16'];
+
+  const isGravity = state.loadCase === 'gravity';
+  const L = state.span;
+  const trib = state.baySpacing; // Interior frame tributary width
+  const pitchRad = Math.atan(state.pitch / 12);
+
+  // Gravity: 9.0 Dead + 12.0 Reduced Live = 21.0 psf -> 525 plf (0.525 klf) @ 25' bay
+  // Uplift: net -8.4 psf -> -210 plf (-0.210 klf) @ 25' bay (-12.6 kips total on 60' truss)
+  const psf = isGravity ? 21.0 : -8.4;
+  const wKlf = (psf * trib) / 1000;
+  const totalLoadKips = wKlf * L;
+  const reactionKips = totalLoadKips / 2;
+  const panelLoadKips = wKlf * (L / m.panels);
+
+  // Method of Sections max moment & chord forces
+  const mMax = (Math.abs(wKlf) * L * L) / 8; // kip-ft
+  const botForceMag = mMax / m.peakDepth;
+  const topForceMag = botForceMag / Math.cos(pitchRad);
+
+  // Signed forces (- = Compression, + = Tension)
+  const topForce = isGravity ? -topForceMag : +topForceMag;
+  const botForce = isGravity ? +botForceMag : -botForceMag;
+
+  // End diagonal shear force
+  const panelLen = L / m.panels;
+  const diagAngle = Math.atan2(m.eaveDepth + (m.roofRise / (m.panels / 2)), panelLen);
+  const endDiagMag = Math.abs(reactionKips) / Math.sin(diagAngle);
+  const endDiagForce = isGravity ? +endDiagMag : -endDiagMag;
+
+  // Top chord slenderness & capacity (braced by purlins every panelLen)
+  const topUnbracedIn = panelLen * 12;
+  const topKLr = topUnbracedIn / topSec.r;
+  const topCap = isGravity ? topSec.cap : (0.60 * 50 * topSec.Ag);
+  const topUtil = topForceMag / topCap;
+
+  // Bottom chord capacity (Tension under Gravity; Buckling under Wind Uplift!)
+  const botUnbracedFt = state.s4Braced ? 15.0 : L;
+  const botKLr = (botUnbracedFt * 12) / botSec.r;
+  // AISC E3 Euler critical buckling stress (ASD Omega = 1.67)
+  const Fe = (Math.PI * Math.PI * 29000) / (botKLr * botKLr);
+  const Fcr = botKLr <= 4.71 * Math.sqrt(29000 / 50)
+    ? Math.pow(0.658, 50 / Fe) * 50
+    : 0.877 * Fe;
+  const botCompCap = (Fcr / 1.67) * botSec.Ag;
+  const botCap = isGravity ? botSec.tensCap : botCompCap;
+  const botUtil = botForceMag / Math.max(0.1, botCap);
+  const upliftBucklingFail = !isGravity && (botKLr > 200 || botUtil > 1.0);
+
+  // Web diagonal utilization
+  const webUtil = endDiagMag / webSec.cap;
+
+  const overallPass = topUtil <= 1.0 && botUtil <= 1.0 && webUtil <= 1.0 && !upliftBucklingFail;
+
+  return {
+    topSec, botSec, webSec, isGravity, L, trib, psf, wKlf,
+    totalLoadKips, reactionKips, panelLoadKips, mMax,
+    topForce, botForce, topForceMag, botForceMag,
+    endDiagForce, endDiagMag,
+    topKLr, topCap, topUtil,
+    botUnbracedFt, botKLr, botCompCap, botCap, botUtil, upliftBucklingFail,
+    webUtil, overallPass
+  };
 }
 
 // ============================================================
@@ -593,164 +684,206 @@ function drawPlan() {
 }
 
 // ============================================================
-// TAB 3: TRUSS ELEVATION & FORCE REVERSAL (2D CAD)
+// TAB 3: STAGE 4 — FEA-STYLE TRUSS FORCE DIAGRAM (2D CAD)
 // ============================================================
+let trussMembers = [];
+
 function drawTruss() {
   const prep = prepCanvas('truss-canvas');
   if (!prep) return;
   const { ctx, w, h } = prep;
   const m = getMetrics();
+  const s4 = computeStage4();
+  trussMembers = [];
 
-  const padX = 85;
+  const padX = 88;
   const totalH = state.clearHeight + m.peakDepth;
-  const scale = Math.min((w - padX * 2) / state.span, (h - 150) / totalH);
+  const scale = Math.min((w - padX * 2) / state.span, (h - 165) / totalH);
 
   const drawW = state.span * scale;
   const ox = (w - drawW) / 2;
-  const floorY = h - 65;
+  const floorY = h - 72;
   const botChordY = floorY - state.clearHeight * scale;
   const eaveTopY = botChordY - m.eaveDepth * scale;
   const peakTopY = botChordY - m.peakDepth * scale;
+  const dx = drawW / m.panels;
+  const halfP = m.panels / 2;
 
-  const isGravity = state.loadCase === 'gravity';
-  const topColor = isGravity ? '#ef4444' : '#3b82f6'; // Comp under gravity, Tension under uplift
-  const botColor = isGravity ? '#3b82f6' : '#ef4444'; // Tension under gravity, Comp under uplift
+  // Helper to get top chord Y at panel index i
+  const getTopY = i => peakTopY + (Math.abs(i - halfP) / halfP) * (eaveTopY - peakTopY);
+  const getDepthFt = i => m.peakDepth - (Math.abs(i - halfP) / halfP) * m.roofRise;
 
   // Concrete Floor Slab
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(ox - 40, floorY, drawW + 80, 12);
-  ctx.strokeStyle = '#475569';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(ox - 40, floorY); ctx.lineTo(ox + drawW + 40, floorY); ctx.stroke();
+
+  // Steel Columns
+  ctx.strokeStyle = '#64748b'; ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.moveTo(ox - 40, floorY);
-  ctx.lineTo(ox + drawW + 40, floorY);
+  ctx.moveTo(ox, floorY); ctx.lineTo(ox, eaveTopY);
+  ctx.moveTo(ox + drawW, floorY); ctx.lineTo(ox + drawW, eaveTopY);
   ctx.stroke();
 
-  // Columns
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(ox, floorY);
-  ctx.lineTo(ox, eaveTopY);
-  ctx.moveTo(ox + drawW, floorY);
-  ctx.lineTo(ox + drawW, eaveTopY);
-  ctx.stroke();
-
-  // Load Arrows above roof
-  const arrowCount = 9;
-  ctx.strokeStyle = isGravity ? 'rgba(239, 68, 68, 0.7)' : 'rgba(56, 189, 248, 0.85)';
-  ctx.fillStyle = ctx.strokeStyle;
-  ctx.lineWidth = 1.5;
-  for (let i = 1; i < arrowCount; i++) {
-    const frac = i / arrowCount;
-    const ax = ox + frac * drawW;
-    const distC = Math.abs(frac - 0.5) * 2;
-    const roofY = peakTopY + distC * (eaveTopY - peakTopY);
-    const yTop = roofY - 36;
-    const yBot = roofY - 12;
-
+  // Column Support Reactions (Emerald Upward under Gravity, Amber Downward under Uplift)
+  const rColor = s4.isGravity ? '#10b981' : '#f59e0b';
+  [ox, ox + drawW].forEach(rx => {
+    ctx.strokeStyle = rColor; ctx.fillStyle = rColor; ctx.lineWidth = 2.5;
+    const ay1 = floorY - 4, ay2 = floorY - 38;
+    ctx.beginPath(); ctx.moveTo(rx, ay1); ctx.lineTo(rx, ay2); ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(ax, yTop);
-    ctx.lineTo(ax, yBot);
+    if (s4.isGravity) { ctx.moveTo(rx, ay2); ctx.lineTo(rx - 5, ay2 + 9); ctx.lineTo(rx + 5, ay2 + 9); }
+    else { ctx.moveTo(rx, ay1); ctx.lineTo(rx - 5, ay1 - 9); ctx.lineTo(rx + 5, ay1 - 9); }
+    ctx.closePath(); ctx.fill();
+    ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`R = ${Math.abs(s4.reactionKips).toFixed(2)}k`, rx, floorY + 26);
+  });
+
+  // Build FEA Member List with Per-Panel Axial Forces
+  const signG = s4.isGravity ? 1 : -1;
+  const L = state.span;
+  const pitchCos = Math.cos(Math.atan(state.pitch / 12));
+
+  for (let i = 0; i < m.panels; i++) {
+    const x1 = ox + i * dx, x2 = ox + (i + 1) * dx;
+    const yT1 = getTopY(i), yT2 = getTopY(i + 1);
+    const xMidFt = ((i + 0.5) / m.panels) * L;
+    const dMidFt = (getDepthFt(i) + getDepthFt(i + 1)) / 2;
+    const M_x = (Math.abs(s4.wKlf) * xMidFt * (L - xMidFt)) / 2; // parabolic moment at panel i
+    const chordMag = M_x / dMidFt;
+
+    // Top Chord Segment
+    const tcForce = -signG * (chordMag / pitchCos);
+    trussMembers.push({
+      id: `tc-${i}`, kind: 'Top Chord', name: `Top Chord Panel ${i + 1}`,
+      x1, y1: yT1, x2, y2: yT2,
+      force: tcForce, cap: s4.topCap, klr: s4.topKLr,
+      util: Math.abs(tcForce) / s4.topCap
+    });
+
+    // Bottom Chord Segment
+    const bcForce = +signG * chordMag;
+    trussMembers.push({
+      id: `bc-${i}`, kind: 'Bottom Chord', name: `Bottom Chord Panel ${i + 1}`,
+      x1, y1: botChordY, x2, y2: botChordY,
+      force: bcForce, cap: s4.botCap, klr: s4.botKLr,
+      util: Math.abs(bcForce) / Math.max(0.1, s4.botCap)
+    });
+
+    // Diagonal Web
+    const shearX = Math.abs(s4.wKlf) * Math.abs(L / 2 - xMidFt);
+    const diagAng = Math.atan2(dMidFt, L / m.panels);
+    const diagMag = shearX / Math.sin(diagAng);
+    const isLeft = i < halfP;
+    const dForce = +signG * diagMag;
+    trussMembers.push({
+      id: `dg-${i}`, kind: 'Web Diagonal', name: `Web Diagonal ${i + 1}`,
+      x1: isLeft ? x1 : x1, y1: isLeft ? botChordY : yT1,
+      x2: isLeft ? x2 : x2, y2: isLeft ? yT2 : botChordY,
+      force: dForce, cap: s4.webSec.cap, klr: 52.0,
+      util: diagMag / s4.webSec.cap
+    });
+
+    // Interior Vertical Web
+    if (i > 0) {
+      const xNodeFt = (i / m.panels) * L;
+      const vShear = Math.abs(s4.wKlf) * Math.abs(L / 2 - xNodeFt) * 0.72;
+      const vForce = -signG * vShear;
+      trussMembers.push({
+        id: `vt-${i}`, kind: 'Web Vertical', name: `Web Vertical ${i}`,
+        x1, y1: botChordY, x2: x1, y2: yT1,
+        force: vForce, cap: s4.webSec.cap, klr: 44.0,
+        util: vShear / s4.webSec.cap
+      });
+    }
+  }
+
+  // Draw All Truss Members (Color = Red Comp / Blue Tens; Width scaled by utilization)
+  trussMembers.forEach(mem => {
+    const isHovered = state.hoveredTrussMember && state.hoveredTrussMember.id === mem.id;
+    const isComp = mem.force < -0.05;
+    const baseColor = isComp ? '#ef4444' : '#3b82f6';
+    const isChord = mem.kind.includes('Chord');
+    const baseW = isChord ? 3.2 : 1.8;
+    const scaledW = baseW + Math.min(3.5, mem.util * 3.2);
+
+    ctx.save();
+    ctx.strokeStyle = isHovered ? '#fbbf24' : baseColor;
+    ctx.lineWidth = isHovered ? scaledW + 2.5 : scaledW;
+    ctx.lineCap = 'round';
+    if (isHovered) {
+      ctx.shadowColor = '#fbbf24';
+      ctx.shadowBlur = 10;
+    }
+    ctx.beginPath();
+    ctx.moveTo(mem.x1, mem.y1);
+    ctx.lineTo(mem.x2, mem.y2);
     ctx.stroke();
+    ctx.restore();
+  });
 
-    // Arrowhead
+  // Bottom-Chord Fly Brace Markers (when Braced @ 15' O.C. is ON)
+  if (state.s4Braced) {
+    const nBraces = Math.max(1, Math.floor(L / 15) - 1);
+    for (let b = 1; b <= nBraces; b++) {
+      const bx = ox + (b / (nBraces + 1)) * drawW;
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.moveTo(bx, botChordY - 7); ctx.lineTo(bx + 6, botChordY);
+      ctx.lineTo(bx, botChordY + 7); ctx.lineTo(bx - 6, botChordY);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+
+  // Purlin Bearing Nodes + Node Point Load Arrows (P = 2.63k)
+  for (let i = 0; i <= m.panels; i++) {
+    const px = ox + i * dx;
+    const py = getTopY(i);
+
+    // Point load arrow at each purlin node
+    const pColor = s4.isGravity ? '#f59e0b' : '#38bdf8';
+    ctx.strokeStyle = pColor; ctx.fillStyle = pColor; ctx.lineWidth = 1.4;
+    const yA = py - 28, yB = py - 7;
+    ctx.beginPath(); ctx.moveTo(px, yA); ctx.lineTo(px, yB); ctx.stroke();
     ctx.beginPath();
-    if (isGravity) {
-      ctx.moveTo(ax, yBot);
-      ctx.lineTo(ax - 4, yBot - 6);
-      ctx.lineTo(ax + 4, yBot - 6);
-    } else {
-      ctx.moveTo(ax, yTop);
-      ctx.lineTo(ax - 4, yTop + 6);
-      ctx.lineTo(ax + 4, yTop + 6);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
+    if (s4.isGravity) { ctx.moveTo(px, yB); ctx.lineTo(px - 3.5, yB - 5.5); ctx.lineTo(px + 3.5, yB - 5.5); }
+    else { ctx.moveTo(px, yA); ctx.lineTo(px - 3.5, yA + 5.5); ctx.lineTo(px + 3.5, yA + 5.5); }
+    ctx.closePath(); ctx.fill();
 
-  // Web Members (Verticals & Diagonals)
-  const dx = drawW / m.panels;
-  for (let i = 0; i <= m.panels; i++) {
-    const x = ox + i * dx;
-    const distFromCenter = Math.abs(i - m.panels / 2) / (m.panels / 2);
-    const topY = peakTopY + distFromCenter * (eaveTopY - peakTopY);
-
-    // Vertical
-    if (i > 0 && i < m.panels) {
-      ctx.strokeStyle = isGravity ? 'rgba(239, 68, 68, 0.55)' : 'rgba(59, 130, 246, 0.55)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x, botChordY);
-      ctx.lineTo(x, topY);
-      ctx.stroke();
-    }
-
-    // Diagonal
-    if (i < m.panels) {
-      const nextDist = Math.abs(i + 1 - m.panels / 2) / (m.panels / 2);
-      const nextTopY = peakTopY + nextDist * (eaveTopY - peakTopY);
-      ctx.strokeStyle = isGravity ? 'rgba(59, 130, 246, 0.65)' : 'rgba(239, 68, 68, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      if (i < m.panels / 2) {
-        ctx.moveTo(x, botChordY);
-        ctx.lineTo(x + dx, nextTopY);
-      } else {
-        ctx.moveTo(x, topY);
-        ctx.lineTo(x + dx, botChordY);
-      }
-      ctx.stroke();
-    }
-  }
-
-  // Bottom Chord
-  ctx.strokeStyle = botColor;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(ox, botChordY);
-  ctx.lineTo(ox + drawW, botChordY);
-  ctx.stroke();
-
-  // Top Chord
-  ctx.strokeStyle = topColor;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(ox, eaveTopY);
-  ctx.lineTo(ox + drawW / 2, peakTopY);
-  ctx.lineTo(ox + drawW, eaveTopY);
-  ctx.stroke();
-
-  // Purlin Nodes (Orange Dots)
-  for (let i = 0; i <= m.panels; i++) {
-    const x = ox + i * dx;
-    const distFromCenter = Math.abs(i - m.panels / 2) / (m.panels / 2);
-    const topY = peakTopY + distFromCenter * (eaveTopY - peakTopY);
+    // Node dot
     ctx.fillStyle = '#f59e0b';
-    ctx.beginPath();
-    ctx.arc(x, topY, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#090d16';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#090d16'; ctx.lineWidth = 1.2; ctx.stroke();
   }
 
-  // Dimensions & Callouts
-  drawDimLine(ctx, ox, floorY + 26, ox + drawW, floorY + 26, `Clear Span = ${state.span} ft (${m.panels} panels)`, '#cbd5e1');
-
-  // Clear Height dimension line inside
-  drawDimLine(ctx, ox + 36, botChordY, ox + 36, floorY, `Clear = ${state.clearHeight}'`, '#38bdf8');
-
-  // Peak Depth callout
-  ctx.fillStyle = '#f1f5f9';
-  ctx.font = '600 11px "JetBrains Mono", monospace';
+  // Force Labels directly on peak Top Chord, Bottom Chord & End Diagonal
+  ctx.font = '700 11px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(`Ridge Depth: ${m.peakDepth} ft  |  Pitch: ${state.pitch}:12`, ox + drawW / 2, peakTopY - 48);
+  const tcSign = s4.topForce >= 0 ? '+' : '';
+  const bcSign = s4.botForce >= 0 ? '+' : '';
+  ctx.fillStyle = s4.topForce < 0 ? '#fca5a5' : '#93c5fd';
+  ctx.fillText(`TOP CHORD: ${tcSign}${s4.topForce.toFixed(1)} kips (${s4.topForce < 0 ? 'COMP' : 'TENS'})`, ox + drawW / 2, peakTopY - 38);
 
-  // Force badges
-  ctx.font = '700 11px "Inter", sans-serif';
-  ctx.fillStyle = botColor;
-  ctx.fillText(isGravity ? 'BOTTOM CHORD: TENSION (STRETCHING)' : 'BOTTOM CHORD: COMPRESSION (BUCKLING RISK!)', ox + drawW / 2, botChordY + 20);
+  ctx.fillStyle = s4.botForce < 0 ? '#fca5a5' : '#93c5fd';
+  const bcStatus = s4.upliftBucklingFail ? ' — BUCKLING FAILURE!' : '';
+  ctx.fillText(`BOTTOM CHORD: ${bcSign}${s4.botForce.toFixed(1)} kips (${s4.botForce < 0 ? 'COMP' : 'TENS'})${bcStatus}`, ox + drawW / 2, botChordY + 22);
+
+  // Node load legend at left eave
+  ctx.fillStyle = '#fbbf24'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`P = ${Math.abs(s4.panelLoadKips).toFixed(2)}k / node`, ox + 6, eaveTopY - 36);
+
+  // Dimensions
+  drawDimLine(ctx, ox, floorY + 42, ox + drawW, floorY + 42, `Clear Span = ${state.span} ft (${m.panels} panels @ ${(L / m.panels).toFixed(1)}')`, '#cbd5e1');
+  drawDimLine(ctx, ox + 36, botChordY, ox + 36, floorY, `Clear = ${state.clearHeight}'`, '#38bdf8');
+}
+
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const l2 = (x2 - x1) ** 2 + (y2 - y1) ** 2;
+  if (l2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
 }
 
 // ============================================================
@@ -1039,6 +1172,49 @@ function updateUI() {
     ? `Endwall frame carries half of one adjacent bay (${tribW.toFixed(1)}'). It carries half the roof gravity load of an interior frame, plus direct gable wind pressure.`
     : `Carries half of Bay ${f - 1} (${(state.baySpacing / 2).toFixed(1)}') + half of Bay ${f} (${(state.baySpacing / 2).toFixed(1)}'). Interior frames take 2× the gravity load of endwall frames.`;
 
+  // Stage 4 Live AISC 360-16 Truss Code Verification UI
+  const s4 = computeStage4();
+  document.getElementById('val-s4-case').textContent = s4.isGravity ? 'D + Lr' : '0.6D + 0.6W';
+  document.getElementById('val-s4-brace').textContent = state.s4Braced ? "Braced @ 15'" : `Unbraced (${state.span}')`;
+
+  const s4Badge = document.getElementById('s4-overall-badge');
+  s4Badge.textContent = s4.overallPass ? 'SAFE' : 'FAIL';
+  s4Badge.className = `badge-mini ${s4.overallPass ? 'pass' : 'fail'}`;
+
+  const setGauge = (valId, barId, ratio) => {
+    const pct = Math.round(ratio * 100);
+    document.getElementById(valId).textContent = `${pct}%`;
+    const bar = document.getElementById(barId);
+    bar.style.width = `${Math.min(100, pct)}%`;
+    bar.className = `meter-fill ${pct > 100 ? 'fail' : (pct > 80 ? 'warn' : 'pass')}`;
+  };
+
+  setGauge('s4-top-util', 's4-top-bar', s4.topUtil);
+  document.getElementById('s4-top-sub').textContent = `${s4.topForce >= 0 ? '+' : ''}${s4.topForce.toFixed(1)}k / ${s4.topCap.toFixed(1)}k • KL/r = ${s4.topKLr.toFixed(1)}`;
+
+  setGauge('s4-bot-util', 's4-bot-bar', s4.upliftBucklingFail ? 1.5 : s4.botUtil);
+  document.getElementById('s4-bot-sub').textContent = s4.isGravity
+    ? `+${s4.botForceMag.toFixed(1)}k / ${s4.botCap.toFixed(1)}k (Pure Tension)`
+    : `-${s4.botForceMag.toFixed(1)}k / ${s4.botCap.toFixed(1)}k • KL/r = ${Math.round(s4.botKLr)}`;
+
+  setGauge('s4-web-util', 's4-web-bar', s4.webUtil);
+  document.getElementById('s4-web-sub').textContent = `${s4.endDiagMag.toFixed(1)}k / ${s4.webSec.cap.toFixed(1)}k (V = ${Math.abs(s4.reactionKips).toFixed(2)}k)`;
+
+  const uAlert = document.getElementById('s4-uplift-alert');
+  if (s4.isGravity) {
+    uAlert.className = 's3-alert';
+    uAlert.innerHTML = '<strong>GRAVITY MODE:</strong> Bottom chord is in pure tension. Toggle <em>Wind Uplift</em> to test compression reversal!';
+  } else if (s4.upliftBucklingFail) {
+    uAlert.className = 's3-alert fail';
+    uAlert.innerHTML = `<strong>CRITICAL FAILURE (KL/r = ${Math.round(s4.botKLr)}):</strong> Bottom chord buckles in compression! Turn on <em>Braced @ 15'</em> Fly Braces.`;
+  } else {
+    uAlert.className = 's3-alert';
+    uAlert.innerHTML = `<strong>PASSED UPLIFT (KL/r = ${Math.round(s4.botKLr)}):</strong> Bottom chord restrained by angle fly braces @ 15' O.C.`;
+  }
+
+  document.getElementById('s4-shortcut-eq').textContent = `M_max = wL²/8 = ${s4.mMax.toFixed(2)} kip-ft`;
+  document.getElementById('s4-shortcut-force').textContent = `Chord Force = M / ${m.peakDepth}' = ${s4.botForceMag.toFixed(2)} kips`;
+
   // Stage 3 Live Code Verification UI
   const c3 = computeStage3();
   const s3Sel = document.getElementById('s3-profile-select');
@@ -1139,8 +1315,9 @@ function switchTab(tab) {
   document.getElementById('section-3d-layers').classList.toggle('hidden', tab !== '3d');
   document.getElementById('section-truss-loads').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
+  document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -1218,6 +1395,43 @@ window.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.cam-btn').forEach(btn => {
     btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
   });
+
+  // Stage 4 Truss Controls
+  document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });
+  document.getElementById('s4-bot-select').addEventListener('change', e => { state.s4Bot = e.target.value; updateUI(); });
+  document.getElementById('s4-web-select').addEventListener('change', e => { state.s4Web = e.target.value; updateUI(); });
+  bindSegmented('s4-brace-group', val => { state.s4Braced = (val === 'braced'); });
+
+  // Interactive Truss Canvas Member Hover/Click
+  const trussCanvas = document.getElementById('truss-canvas');
+  function pickTrussMember(e) {
+    if (trussMembers.length === 0) return;
+    const rect = trussCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    let best = null, bestD = 12;
+    for (const mem of trussMembers) {
+      const d = distToSegment(mx, my, mem.x1, mem.y1, mem.x2, mem.y2);
+      if (d < bestD) { bestD = d; best = mem; }
+    }
+    const prevId = state.hoveredTrussMember ? state.hoveredTrussMember.id : null;
+    const nextId = best ? best.id : null;
+    if (prevId !== nextId) {
+      state.hoveredTrussMember = best;
+      const hud = document.getElementById('truss-member-hud');
+      if (best) {
+        const sgn = best.force >= 0 ? '+' : '';
+        const mode = best.force < 0 ? 'Comp' : 'Tens';
+        const ok = best.util <= 1.0 && !(best.kind === 'Bottom Chord' && best.force < 0 && best.klr > 200);
+        hud.innerHTML = `<strong>${best.name}</strong> &nbsp;|&nbsp; Demand: <span style="color:${best.force < 0 ? '#f87171' : '#60a5fa'}">${sgn}${best.force.toFixed(1)} kips (${mode})</span> &nbsp;|&nbsp; Cap: ${best.cap.toFixed(1)}k &nbsp;|&nbsp; KL/r: ${best.klr.toFixed(1)} &nbsp;|&nbsp; Util: <strong>${(best.util * 100).toFixed(1)}%</strong> (${ok ? '<span style="color:#34d399">SAFE</span>' : '<span style="color:#f87171">FAIL</span>'})`;
+      } else {
+        hud.textContent = 'Hover or click any truss chord or web diagonal to inspect live AISC 360-16 forces & utilization';
+      }
+      drawTruss();
+    }
+  }
+  trussCanvas.addEventListener('mousemove', pickTrussMember);
+  trussCanvas.addEventListener('click', pickTrussMember);
 
   // Stage 3 Controls
   bindSegmented('s3-mode-group', val => { state.s3Mode = val; });
