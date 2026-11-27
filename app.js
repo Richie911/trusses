@@ -767,13 +767,16 @@ function rebuild3DModel() {
     }
   }
 
-  // 3. Z-Purlins running longitudinally across frames at every truss node
+  // 3. Z-Purlins running longitudinally across frames at every truss node (aligned to ALL 5 truss types!)
+  const yTopLeft = H + getTrussNodeY(0, m.panels, m, tType).topY;
+  const yTopMid = H + getTrussNodeY(halfP, m.panels, m, tType).topY;
+  const yTopRight = H + getTrussNodeY(m.panels, m.panels, m, tType).topY;
+  const pHeight = state.purlinDepth / 12; // inches to ft
+
   if (state.layers.purlins) {
-    const dz = state.span / m.panels;
-    const pHeight = state.purlinDepth / 12; // inches to ft
     for (let i = 0; i <= m.panels; i++) {
       const z = -halfS + i * dz;
-      const topY = H + m.peakDepth - (Math.abs(z) / halfS) * m.roofRise;
+      const topY = H + getTrussNodeY(i, m.panels, m, tType).topY;
       const purlinGeo = new THREE.BoxGeometry(m.length + 1.5, pHeight, 0.35);
       const purlin = new THREE.Mesh(purlinGeo, matPurlin);
       purlin.position.set(0, topY + pHeight / 2 + 0.25, z);
@@ -782,7 +785,7 @@ function rebuild3DModel() {
     }
   }
 
-  // 4. Lateral X-Bracing (in first and last bays on side walls + roof)
+  // 4. Lateral X-Bracing (in first and last bays on side walls + roof plane matching active truss profile)
   if (state.layers.bracing && m.bays >= 1) {
     const bracedBays = m.bays === 1 ? [0] : [0, m.bays - 1];
     bracedBays.forEach(b => {
@@ -792,31 +795,40 @@ function rebuild3DModel() {
         addBeam3D(buildingGroup, new THREE.Vector3(x1, 0.5, z), new THREE.Vector3(x2, H, z), 0.18, matBracing);
         addBeam3D(buildingGroup, new THREE.Vector3(x2, 0.5, z), new THREE.Vector3(x1, H, z), 0.18, matBracing);
       });
-      // Roof plane X-bracing
-      const yEave = H + m.eaveDepth + 0.1;
-      const yRidge = H + m.peakDepth + 0.1;
-      addBeam3D(buildingGroup, new THREE.Vector3(x1, yEave, -halfS), new THREE.Vector3(x2, yRidge, 0), 0.16, matBracing);
-      addBeam3D(buildingGroup, new THREE.Vector3(x2, yEave, -halfS), new THREE.Vector3(x1, yRidge, 0), 0.16, matBracing);
-      addBeam3D(buildingGroup, new THREE.Vector3(x1, yRidge, 0), new THREE.Vector3(x2, yEave, halfS), 0.16, matBracing);
-      addBeam3D(buildingGroup, new THREE.Vector3(x2, yRidge, 0), new THREE.Vector3(x1, yEave, halfS), 0.16, matBracing);
+      // Roof plane X-bracing aligned to actual top chord endpoints
+      addBeam3D(buildingGroup, new THREE.Vector3(x1, yTopLeft + 0.1, -halfS), new THREE.Vector3(x2, yTopMid + 0.1, 0), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x2, yTopLeft + 0.1, -halfS), new THREE.Vector3(x1, yTopMid + 0.1, 0), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x1, yTopMid + 0.1, 0), new THREE.Vector3(x2, yTopRight + 0.1, halfS), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x2, yTopMid + 0.1, 0), new THREE.Vector3(x1, yTopRight + 0.1, halfS), 0.16, matBracing);
     });
   }
 
-  // 5. Roof Sheeting (Translucent Glass-Like Panels)
+  // 5. Roof Sheeting (Translucent Glass-Like Panels — single plane for Mono-Slope, dual plane for Gable/Scissor)
   if (state.layers.roof) {
-    const slopeLen = Math.hypot(halfS, m.roofRise) + 1.0;
-    const slopeAngle = Math.atan2(m.roofRise, halfS);
-    const pHeight = state.purlinDepth / 12;
+    if (tType === 'monoslope') {
+      const monoRise = yTopLeft - yTopRight;
+      const monoLen = Math.hypot(state.span, monoRise) + 1.5;
+      const monoAng = Math.atan2(monoRise, state.span);
+      const monoSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, monoLen), matRoof);
+      monoSheet.position.set(0, (yTopLeft + yTopRight) / 2 + pHeight + 0.35, 0);
+      monoSheet.rotation.x = -Math.PI / 2 + monoAng;
+      buildingGroup.add(monoSheet);
+    } else {
+      const actualRise = yTopMid - yTopLeft;
+      const slopeLen = Math.hypot(halfS, actualRise) + 1.0;
+      const slopeAngle = Math.atan2(actualRise, halfS);
+      const midY = (yTopLeft + yTopMid) / 2 + pHeight + 0.35;
 
-    const leftSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
-    leftSheet.position.set(0, H + m.eaveDepth + m.roofRise / 2 + pHeight + 0.35, -halfS / 2);
-    leftSheet.rotation.x = -Math.PI / 2 - slopeAngle;
-    buildingGroup.add(leftSheet);
+      const leftSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
+      leftSheet.position.set(0, midY, -halfS / 2);
+      leftSheet.rotation.x = -Math.PI / 2 - slopeAngle;
+      buildingGroup.add(leftSheet);
 
-    const rightSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
-    rightSheet.position.set(0, H + m.eaveDepth + m.roofRise / 2 + pHeight + 0.35, halfS / 2);
-    rightSheet.rotation.x = -Math.PI / 2 + slopeAngle;
-    buildingGroup.add(rightSheet);
+      const rightSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
+      rightSheet.position.set(0, midY, halfS / 2);
+      rightSheet.rotation.x = -Math.PI / 2 + slopeAngle;
+      buildingGroup.add(rightSheet);
+    }
   }
 
   // 6. Tributary Zone Highlight on Floor
