@@ -40,6 +40,12 @@ const state = {
   s7ConcRate: 285,           // $/CY ready-mix + rebar + placement
   s7ErectRate: 1050,         // $/ton crane + ironworker crew
   s7IncludeSlab: true,       // include 6" reinforced slab-on-grade
+  // Stage 8: 2D DXF / CAD Blueprint Exporting
+  s8Sheet: 'S-101',          // 'S-101' | 'S-201' | 'S-301'
+  s8Units: 'ft',             // 'ft' | 'in'
+  s8ShowGrid: true,
+  s8ShowDims: true,
+  s8ShowTitle: true,
   layers: {
     trusses: true,
     purlins: true,
@@ -1216,6 +1222,379 @@ function drawStage3Deflection(c3) {
   ctx.textAlign = 'center';
   const statusTag = c3.deflPass ? 'PASS' : 'FAIL — PONDING RISK!';
   ctx.fillText(`${c3.sec.name}: Δ = ${c3.defl.toFixed(2)}" (L/${c3.lOver}) — ${statusTag}`, (x1 + x2) / 2, Math.min(h - 10, topY + sagPx + 18));
+}
+
+// ============================================================
+// STAGE 8: 2D DXF / SVG CAD BLUEPRINT EXPORT ENGINE (AC1009 R12)
+// ============================================================
+const CAD_LAYERS = {
+  'S-GRID':   { aci: 8, hex: '#64748b', desc: 'Structural Grid & Bubbles' },
+  'S-FRAME':  { aci: 4, hex: '#38bdf8', desc: 'Primary Steel Frames / Chords' },
+  'S-PURLIN': { aci: 3, hex: '#10b981', desc: 'Secondary Purlins & Webs' },
+  'S-BRACE':  { aci: 2, hex: '#f59e0b', desc: 'Lateral X-Bracing & Nodes' },
+  'S-FOOT':   { aci: 6, hex: '#c084fc', desc: 'Concrete Spread Footings' },
+  'S-ANCHOR': { aci: 1, hex: '#f87171', desc: 'OSHA Anchor Bolts & Piers' },
+  'S-DIMS':   { aci: 7, hex: '#cbd5e1', desc: 'Dimensions & Annotations' },
+  'S-TITLE':  { aci: 7, hex: '#94a3b8', desc: 'ANSI Sheet Border & Title' }
+};
+
+function buildStage8Geometry() {
+  const m = getMetrics();
+  const s5 = computeStage5();
+  const sheet = state.s8Sheet;
+  const ents = [];
+
+  const addLine = (layer, x1, y1, x2, y2, dashed = false) =>
+    ents.push({ type: 'LINE', layer, x1, y1, x2, y2, dashed });
+  const addRect = (layer, x, y, w, h, dashed = false) => {
+    addLine(layer, x, y, x + w, y, dashed);
+    addLine(layer, x + w, y, x + w, y + h, dashed);
+    addLine(layer, x + w, y + h, x, y + h, dashed);
+    addLine(layer, x, y + h, x, y, dashed);
+  };
+  const addCircle = (layer, cx, cy, r) =>
+    ents.push({ type: 'CIRCLE', layer, cx, cy, r });
+  const addText = (layer, x, y, text, h = 1.6, align = 'left') =>
+    ents.push({ type: 'TEXT', layer, x, y, text, h, align });
+
+  let minX = -12, maxX = m.length + 12, minY = -14, maxY = state.span + 14;
+  let title = '';
+  let scaleLabel = '1/8" = 1\'-0"';
+
+  if (sheet === 'S-101') {
+    // SHEET S-101: GENERAL ARRANGEMENT (GA) ROOF FRAMING PLAN
+    title = `SHEET S-101 — GENERAL ARRANGEMENT (GA) ROOF FRAMING PLAN (${state.span}'×${m.length}')`;
+    const L = m.length, S = state.span;
+    minX = -12; maxX = L + 12; minY = -14; maxY = S + 14;
+
+    // Building perimeter
+    addRect('S-FRAME', 0, 0, L, S);
+
+    // Z-Purlin lines running longitudinally along X
+    const dy = S / m.panels;
+    for (let i = 1; i < m.panels; i++) {
+      const y = i * dy;
+      addLine('S-PURLIN', 0, y, L, y);
+    }
+
+    // Primary Frames (Grid lines 1..N)
+    for (let f = 0; f < m.frameCount; f++) {
+      const x = f * state.baySpacing;
+      addLine('S-FRAME', x, 0, x, S);
+      if (state.s8ShowGrid) {
+        addLine('S-GRID', x, -6, x, 0, true);
+        addLine('S-GRID', x, S, x, S + 6, true);
+        addCircle('S-GRID', x, S + 8.2, 2.2);
+        addText('S-DIMS', x, S + 7.5, String(f + 1), 1.6, 'center');
+      }
+    }
+
+    // Sidewall Grid Bubbles A & B
+    if (state.s8ShowGrid) {
+      [['A', 0], ['B', S]].forEach(([lbl, y]) => {
+        addLine('S-GRID', -6, y, 0, y, true);
+        addCircle('S-GRID', -8.2, y, 2.2);
+        addText('S-DIMS', -8.2, y - 0.7, lbl, 1.6, 'center');
+      });
+    }
+
+    // Roof Plane Lateral X-Bracing (End Bays)
+    const bracedBays = state.bays === 1 ? [0] : [0, state.bays - 1];
+    bracedBays.forEach(b => {
+      const x1 = b * state.baySpacing, x2 = (b + 1) * state.baySpacing;
+      addLine('S-BRACE', x1, 0, x2, S / 2, true);
+      addLine('S-BRACE', x2, 0, x1, S / 2, true);
+      addLine('S-BRACE', x1, S / 2, x2, S, true);
+      addLine('S-BRACE', x2, S / 2, x1, S, true);
+    });
+
+    // Dimensions & Annotations
+    if (state.s8ShowDims) {
+      addLine('S-DIMS', 0, -9.5, L, -9.5);
+      addText('S-DIMS', L / 2, -12.0, `OVERALL LENGTH = ${L}'-0" (${state.bays} BAYS @ ${state.baySpacing}'-0")`, 1.7, 'center');
+      addLine('S-DIMS', L + 6, 0, L + 6, S);
+      addText('S-DIMS', L + 8, S / 2, `SPAN = ${S}'-0"`, 1.6, 'left');
+      addText('S-DIMS', L / 2, S / 2 + 1.2, `RIDGE LINE (${state.pitch}:12 PITCH) — ${m.purlinLines} LINES Z${state.purlinDepth}x14ga @ ${state.purlinSpacing}' O.C.`, 1.4, 'center');
+    }
+
+  } else if (sheet === 'S-201') {
+    // SHEET S-201: PRIMARY STEEL TRUSS ELEVATION SHOP DRAWING
+    title = `SHEET S-201 — PRIMARY STEEL TRUSS ELEVATION (${state.span}' CLEAR SPAN)`;
+    scaleLabel = '3/16" = 1\'-0"';
+    const S = state.span, H = state.clearHeight;
+    minX = -10; maxX = S + 12; minY = -6; maxY = H + m.peakDepth + 9;
+
+    // Concrete Floor Slab Grade Line
+    addLine('S-GRID', -6, 0, S + 6, 0, true);
+
+    // Left & Right W-Columns
+    addLine('S-FRAME', 0, 0, 0, H + m.eaveDepth);
+    addLine('S-FRAME', S, 0, S, H + m.eaveDepth);
+    addRect('S-FOOT', -s5.B / 2, -1.5, s5.B, 1.5);
+    addRect('S-FOOT', S - s5.B / 2, -1.5, s5.B, 1.5);
+
+    // Truss Bottom & Top Chords
+    addLine('S-FRAME', 0, H, S, H);
+    addLine('S-FRAME', 0, H + m.eaveDepth, S / 2, H + m.peakDepth);
+    addLine('S-FRAME', S / 2, H + m.peakDepth, S, H + m.eaveDepth);
+
+    // Truss Webs & Purlin Work-Points
+    const dx = S / m.panels;
+    for (let i = 0; i <= m.panels; i++) {
+      const x = i * dx;
+      const distC = Math.abs(x - S / 2);
+      const topY = H + m.peakDepth - (distC / (S / 2)) * m.roofRise;
+      addCircle('S-BRACE', x, topY, 0.35);
+
+      if (i > 0 && i < m.panels) {
+        addLine('S-PURLIN', x, H, x, topY);
+      }
+      if (i < m.panels) {
+        const nextX = x + dx;
+        const nextTopY = H + m.peakDepth - (Math.abs(nextX - S / 2) / (S / 2)) * m.roofRise;
+        if (i < m.panels / 2) addLine('S-PURLIN', x, H, nextX, nextTopY);
+        else addLine('S-PURLIN', x, topY, nextX, H);
+      }
+    }
+
+    if (state.s8ShowGrid) {
+      [['A', 0], ['B', S]].forEach(([lbl, x]) => {
+        addLine('S-GRID', x, H + m.eaveDepth, x, H + m.peakDepth + 4, true);
+        addCircle('S-GRID', x, H + m.peakDepth + 5.8, 1.8);
+        addText('S-DIMS', x, H + m.peakDepth + 5.2, lbl, 1.4, 'center');
+      });
+    }
+
+    if (state.s8ShowDims) {
+      addLine('S-DIMS', 0, -4.0, S, -4.0);
+      addText('S-DIMS', S / 2, -5.6, `CLEAR SPAN = ${S}'-0" (${m.panels} PANELS @ ${dx.toFixed(1)}')`, 1.4, 'center');
+      addLine('S-DIMS', -5.5, 0, -5.5, H);
+      addText('S-DIMS', -6.2, H / 2, `CLR H=${H}'`, 1.2, 'right');
+      addText('S-DIMS', S / 2, H + m.peakDepth + 2.2, `TOP: HSS ${state.s4Top} | BOT: HSS ${state.s4Bot} | WEB: HSS ${state.s4Web}`, 1.25, 'center');
+      addText('S-DIMS', S / 2, H - 2.2, `EAVE DEPTH = ${m.eaveDepth}'  •  RIDGE DEPTH = ${m.peakDepth}'  •  COL = ${s5.col.name}`, 1.2, 'center');
+    }
+
+  } else {
+    // SHEET S-301: FOUNDATION & OSHA ANCHOR BOLT SETTING PLAN
+    title = `SHEET S-301 — FOUNDATION & ANCHOR BOLT SETTING PLAN (${s5.B.toFixed(1)}'×${s5.B.toFixed(1)}' FOOTINGS)`;
+    const L = m.length, S = state.span, B = s5.B;
+    minX = -12; maxX = L + 12; minY = -14; maxY = S + 14;
+
+    // 6" Concrete Slab Perimeter
+    addRect('S-GRID', -1, -1, L + 2, S + 2, true);
+
+    for (let f = 0; f < m.frameCount; f++) {
+      const x = f * state.baySpacing;
+      if (state.s8ShowGrid) {
+        addLine('S-GRID', x, -6, x, S + 6, true);
+        addCircle('S-GRID', x, S + 8.2, 2.2);
+        addText('S-DIMS', x, S + 7.5, String(f + 1), 1.6, 'center');
+      }
+
+      [0, S].forEach(y => {
+        // Spread Footing Square (B x B)
+        addRect('S-FOOT', x - B / 2, y - B / 2, B, B);
+        // Concrete Pier (1.5' x 1.5')
+        addRect('S-ANCHOR', x - 0.75, y - 0.75, 1.5, 1.5);
+        // 4x OSHA Anchor Bolts (0.45' offset from column center)
+        [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]].forEach(([dx, dy]) => {
+          addCircle('S-ANCHOR', x + dx, y + dy, 0.16);
+        });
+      });
+    }
+
+    if (state.s8ShowGrid) {
+      [['A', 0], ['B', S]].forEach(([lbl, y]) => {
+        addLine('S-GRID', -6, y, L + 6, y, true);
+        addCircle('S-GRID', -8.2, y, 2.2);
+        addText('S-DIMS', -8.2, y - 0.7, lbl, 1.6, 'center');
+      });
+    }
+
+    if (state.s8ShowDims) {
+      addText('S-DIMS', L / 2, S / 2 + 2.0, `TYP. FOOTING F1: ${B.toFixed(1)}'-0" × ${B.toFixed(1)}'-0" × 1'-6" THK (#5 @ 10" O.C. E.W.)`, 1.55, 'center');
+      addText('S-DIMS', L / 2, S / 2 - 2.0, `ANCHORS: (4) 3/4" DIA F1554 GR.36 PER COL (OSHA 1926.755) • 6" SLAB 4,000 PSI`, 1.4, 'center');
+      addLine('S-DIMS', 0, -9.5, L, -9.5);
+      addText('S-DIMS', L / 2, -12.0, `COL CENTERLINE TOTAL = ${L}'-0" (${m.frameCount * 2} SPREAD FOOTINGS)`, 1.6, 'center');
+    }
+  }
+
+  // Optional ANSI Sheet Border & Title Block in World Coordinates
+  const padB = 3;
+  const bx1 = minX - padB, bx2 = maxX + padB, by1 = minY - padB, by2 = maxY + padB;
+  if (state.s8ShowTitle) {
+    addRect('S-TITLE', bx1, by1, bx2 - bx1, by2 - by1);
+    const tbW = (bx2 - bx1) * 0.30;
+    const tbH = (by2 - by1) * 0.13;
+    addRect('S-TITLE', bx2 - tbW, by1, tbW, tbH);
+    addText('S-TITLE', bx2 - tbW + 1.2, by1 + tbH * 0.62, `STRUCTLAB CAD — ${sheet}`, Math.max(1.1, tbH * 0.22), 'left');
+    addText('S-TITLE', bx2 - tbW + 1.2, by1 + tbH * 0.24, `${state.span}'x${m.length}' WAREHOUSE | SCALE: ${scaleLabel}`, Math.max(0.85, tbH * 0.15), 'left');
+  }
+
+  // Unique active layers
+  const usedLayers = [...new Set(ents.map(e => e.layer))];
+
+  return { sheet, title, scaleLabel, ents, usedLayers, bounds: { minX: bx1, maxX: bx2, minY: by1, maxY: by2 } };
+}
+
+function generateDxfString(geoOverride) {
+  const geo = geoOverride || buildStage8Geometry();
+  const scale = state.s8Units === 'in' ? 12.0 : 1.0;
+  const insUnits = state.s8Units === 'in' ? 1 : 2; // 1 = Inches, 2 = Feet
+  const f = n => (n * scale).toFixed(4);
+
+  const out = [];
+  const push = (code, val) => { out.push(String(code)); out.push(String(val)); };
+
+  // HEADER SECTION (AutoCAD R12 AC1009)
+  push(0, 'SECTION'); push(2, 'HEADER');
+  push(9, '$ACADVER'); push(1, 'AC1009');
+  push(9, '$INSUNITS'); push(70, insUnits);
+  push(0, 'ENDSEC');
+
+  // TABLES SECTION (LAYER TABLE)
+  push(0, 'SECTION'); push(2, 'TABLES');
+  push(0, 'TABLE'); push(2, 'LAYER'); push(70, Object.keys(CAD_LAYERS).length);
+  Object.entries(CAD_LAYERS).forEach(([name, info]) => {
+    push(0, 'LAYER');
+    push(2, name);
+    push(70, 0);
+    push(62, info.aci);
+    push(6, 'CONTINUOUS');
+  });
+  push(0, 'ENDTAB');
+  push(0, 'ENDSEC');
+
+  // ENTITIES SECTION
+  push(0, 'SECTION'); push(2, 'ENTITIES');
+  geo.ents.forEach(e => {
+    if (e.type === 'LINE') {
+      push(0, 'LINE'); push(8, e.layer);
+      push(10, f(e.x1)); push(20, f(e.y1)); push(30, '0.0');
+      push(11, f(e.x2)); push(21, f(e.y2)); push(31, '0.0');
+    } else if (e.type === 'CIRCLE') {
+      push(0, 'CIRCLE'); push(8, e.layer);
+      push(10, f(e.cx)); push(20, f(e.cy)); push(30, '0.0');
+      push(40, f(e.r));
+    } else if (e.type === 'TEXT') {
+      push(0, 'TEXT'); push(8, e.layer);
+      push(10, f(e.x)); push(20, f(e.y)); push(30, '0.0');
+      push(40, f(e.h));
+      push(1, e.text);
+    }
+  });
+  push(0, 'ENDSEC');
+  push(0, 'EOF');
+
+  return out.join('\n') + '\n';
+}
+
+function generateSvgString(geoOverride) {
+  const geo = geoOverride || buildStage8Geometry();
+  const { minX, maxX, minY, maxY } = geo.bounds;
+  const vbW = maxX - minX, vbH = maxY - minY;
+  const mapY = y => (maxY - y).toFixed(3);
+  const mapX = x => (x - minX).toFixed(3);
+
+  const elems = geo.ents.map(e => {
+    const col = (CAD_LAYERS[e.layer] && CAD_LAYERS[e.layer].hex) || '#cbd5e1';
+    if (e.type === 'LINE') {
+      const dash = e.dashed ? ' stroke-dasharray="1.2,0.8"' : '';
+      return `  <line x1="${mapX(e.x1)}" y1="${mapY(e.y1)}" x2="${mapX(e.x2)}" y2="${mapY(e.y2)}" stroke="${col}" stroke-width="0.22"${dash}/>`;
+    }
+    if (e.type === 'CIRCLE') {
+      return `  <circle cx="${mapX(e.cx)}" cy="${mapY(e.cy)}" r="${e.r.toFixed(3)}" fill="none" stroke="${col}" stroke-width="0.22"/>`;
+    }
+    if (e.type === 'TEXT') {
+      const anchor = e.align === 'center' ? 'middle' : (e.align === 'right' ? 'end' : 'start');
+      const safeTxt = e.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `  <text x="${mapX(e.x)}" y="${mapY(e.y)}" fill="${col}" font-family="monospace" font-size="${e.h.toFixed(2)}" text-anchor="${anchor}">${safeTxt}</text>`;
+    }
+    return '';
+  }).join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW.toFixed(2)} ${vbH.toFixed(2)}" width="1400" height="${Math.round(1400 * vbH / vbW)}">\n  <rect width="100%" height="100%" fill="#0a1222"/>\n${elems}\n</svg>\n`;
+}
+
+function drawStage8Blueprint() {
+  const geo = buildStage8Geometry();
+  const prep = prepCanvas('s8-blueprint-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  // Deep CAD blueprint background
+  ctx.fillStyle = '#08101f';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle CAD paper grid dots
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+  for (let gx = 20; gx < w; gx += 28) {
+    for (let gy = 20; gy < h; gy += 28) {
+      ctx.fillRect(gx, gy, 1.2, 1.2);
+    }
+  }
+
+  const { minX, maxX, minY, maxY } = geo.bounds;
+  const worldW = maxX - minX;
+  const worldH = maxY - minY;
+  const pad = 18;
+  const scale = Math.min((w - pad * 2) / worldW, (h - pad * 2) / worldH);
+  const ox = (w - worldW * scale) / 2;
+  const oy = (h - worldH * scale) / 2;
+
+  const toX = x => ox + (x - minX) * scale;
+  const toY = y => oy + (maxY - y) * scale;
+
+  geo.ents.forEach(e => {
+    const col = (CAD_LAYERS[e.layer] && CAD_LAYERS[e.layer].hex) || '#cbd5e1';
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    if (e.type === 'LINE') {
+      ctx.lineWidth = e.layer === 'S-FRAME' ? 2.0 : (e.layer === 'S-TITLE' ? 1.4 : 1.15);
+      ctx.setLineDash(e.dashed ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(toX(e.x1), toY(e.y1));
+      ctx.lineTo(toX(e.x2), toY(e.y2));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (e.type === 'CIRCLE') {
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(toX(e.cx), toY(e.cy), Math.max(2, e.r * scale), 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (e.type === 'TEXT') {
+      const px = Math.max(8.5, Math.min(13, e.h * scale * 0.92));
+      ctx.font = `600 ${px.toFixed(1)}px "JetBrains Mono", monospace`;
+      ctx.textAlign = e.align || 'left';
+      ctx.fillText(e.text, toX(e.x), toY(e.y));
+    }
+  });
+}
+
+function downloadFileBlob(content, filename, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function exportActiveDxf() {
+  const geo = buildStage8Geometry();
+  const dxf = generateDxfString(geo);
+  const m = getMetrics();
+  downloadFileBlob(dxf, `StructLab_${geo.sheet}_${state.span}x${m.length}_${state.s8Units}.dxf`, 'application/dxf');
+}
+
+function exportActiveSvg() {
+  const geo = buildStage8Geometry();
+  const svg = generateSvgString(geo);
+  const m = getMetrics();
+  downloadFileBlob(svg, `StructLab_${geo.sheet}_${state.span}x${m.length}.svg`, 'image/svg+xml;charset=utf-8');
 }
 
 // ============================================================
@@ -2402,6 +2781,8 @@ function updateUI() {
     conceptEl.innerHTML = `<h4>Why Direct Welded HSS?</h4><p>AISC 360 Chapter K governs branch-to-chord welded joints. By matching branch width ratio &beta; &le; 0.85 and using 1/4" chord wall thickness, the joint resists <strong>chord plastification</strong> without heavy, expensive gusset plates!</p>`;
   } else if (state.activeTab === 'bom') {
     conceptEl.innerHTML = `<h4>Steel Intensity Benchmark</h4><p>Commercial US steel warehouses typically average <strong>4.5 to 7.5 lbs/ft&sup2;</strong> of structural steel. Try switching Bay Spacing (20' vs 25' vs 30') or Roof Pitch to watch tonnage and cost shift in real time!</p>`;
+  } else if (state.activeTab === 'cad') {
+    conceptEl.innerHTML = `<h4>AutoCAD R12 DXF Standard</h4><p>DXF files exported here use <strong>AC1009 (R12)</strong> geometry with standard AIA/AISC structural layers (<code>S-FRAME</code>, <code>S-PURLIN</code>, <code>S-FOOT</code>), opening cleanly in AutoCAD, LibreCAD, FreeCAD, and QCAD.</p>`;
   } else {
     conceptEl.innerHTML = `<h4>Why Z-Shaped Purlins?</h4><p>Unlike C-channels, Z-purlins nest inside each other over interior frames. Bolting the 2–3 ft lap creates a <strong>continuous multi-span beam</strong>, cutting bending moment and deflection dramatically.</p>`;
   }
@@ -2515,6 +2896,32 @@ function updateUI() {
   document.getElementById('s7-prop-erect').textContent = `$${Math.round(s7.erectionCost).toLocaleString()}`;
   document.getElementById('s7-prop-total').textContent = `$${Math.round(s7.totalCost).toLocaleString()}`;
 
+  // Stage 8 Live CAD / DXF Blueprint Manifest UI
+  const geo8 = buildStage8Geometry();
+  const dxfStr = generateDxfString(geo8);
+  const sheetShort = state.s8Sheet === 'S-101' ? 'S-101 Plan' : (state.s8Sheet === 'S-201' ? 'S-201 Truss' : 'S-301 Footing');
+  document.getElementById('val-s8-sheet').textContent = sheetShort;
+  document.getElementById('val-s8-units').textContent = state.s8Units === 'ft' ? 'Feet (1:1)' : 'Inches (1:12)';
+  document.getElementById('s8-canvas-title').textContent = geo8.title;
+  document.getElementById('s8-canvas-badge').textContent = `AutoCAD R12 DXF • 1:${state.s8Units === 'ft' ? '1 Feet' : '12 Inches'} • ${geo8.usedLayers.length} Active Layers`;
+
+  document.getElementById('s8-prop-sheet').textContent = `${geo8.sheet} (${geo8.scaleLabel})`;
+  document.getElementById('s8-prop-entities').textContent = `${geo8.ents.length} Entities`;
+  document.getElementById('s8-prop-layers').textContent = `${geo8.usedLayers.length} / ${Object.keys(CAD_LAYERS).length} Layers`;
+  document.getElementById('s8-prop-size').textContent = `${(dxfStr.length / 1024).toFixed(1)} KB`;
+
+  const layerListEl = document.getElementById('s8-layer-list');
+  if (layerListEl) {
+    layerListEl.innerHTML = geo8.usedLayers.map(lName => {
+      const info = CAD_LAYERS[lName] || { aci: 7, hex: '#cbd5e1', desc: '' };
+      return `<div class="cad-layer-row"><span><span class="cad-layer-swatch" style="background:${info.hex};"></span>${lName}</span><span>ACI ${info.aci}</span></div>`;
+    }).join('');
+  }
+  const dxfPrevEl = document.getElementById('s8-dxf-preview');
+  if (dxfPrevEl) {
+    dxfPrevEl.textContent = dxfStr.split('\n').slice(0, 26).join('\n') + '\n...';
+  }
+
   // Redraw active viewport
   if (state.activeTab === '3d') rebuild3DModel();
   else if (state.activeTab === 'plan') drawPlan();
@@ -2523,6 +2930,7 @@ function updateUI() {
   else if (state.activeTab === 'columns') drawColumnsAndFootings();
   else if (state.activeTab === 'connections') drawConnectionsAndJoints();
   else if (state.activeTab === 'bom') drawStage7Charts();
+  else if (state.activeTab === 'cad') drawStage8Blueprint();
 }
 
 function switchTab(tab) {
@@ -2543,12 +2951,14 @@ function switchTab(tab) {
   document.getElementById('section-stage5-controls').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('section-stage6-controls').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('section-stage7-controls').classList.toggle('hidden', tab !== 'bom');
+  document.getElementById('section-stage8-controls').classList.toggle('hidden', tab !== 'cad');
+  document.getElementById('inspector-stage8-card').classList.toggle('hidden', tab !== 'cad');
   document.getElementById('inspector-stage7-card').classList.toggle('hidden', tab !== 'bom');
   document.getElementById('inspector-stage6-card').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('inspector-stage5-card').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections' || tab === 'bom');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections' || tab === 'bom' || tab === 'cad');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -2569,6 +2979,7 @@ function handleResize() {
   if (state.activeTab === 'columns') drawColumnsAndFootings();
   if (state.activeTab === 'connections') drawConnectionsAndJoints();
   if (state.activeTab === 'bom') drawStage7Charts();
+  if (state.activeTab === 'cad') drawStage8Blueprint();
 }
 
 // ============================================================
@@ -2652,6 +3063,15 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('toggle-s7-slab').addEventListener('change', e => { state.s7IncludeSlab = e.target.checked; updateUI(); });
   document.getElementById('btn-export-bom-csv').addEventListener('click', exportBomCsv);
   document.getElementById('btn-export-report-s7').addEventListener('click', exportCalculationReport);
+
+  // Stage 8 Controls (CAD / DXF Blueprint Export)
+  bindSegmented('s8-sheet-group', val => { state.s8Sheet = val; });
+  bindSegmented('s8-units-group', val => { state.s8Units = val; });
+  document.getElementById('toggle-s8-grid').addEventListener('change', e => { state.s8ShowGrid = e.target.checked; updateUI(); });
+  document.getElementById('toggle-s8-dims').addEventListener('change', e => { state.s8ShowDims = e.target.checked; updateUI(); });
+  document.getElementById('toggle-s8-title').addEventListener('change', e => { state.s8ShowTitle = e.target.checked; updateUI(); });
+  document.getElementById('btn-export-dxf').addEventListener('click', exportActiveDxf);
+  document.getElementById('btn-export-svg').addEventListener('click', exportActiveSvg);
 
   // Stage 4 Truss Controls
   document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });
