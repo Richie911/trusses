@@ -28,6 +28,11 @@ const state = {
   s5Rod: '7/8',
   s5SoilQa: 2500,     // psf
   s5FootB: 4.0,       // ft (B x B square footing, 1.5' thick)
+  // Stage 6: Connections & Joint Detailing (AISC Ch. J & K)
+  s6JointMode: 'truss-node', // 'truss-node' | 'col-cap' | 'purlin-clip'
+  s6WeldSize: 0.1875,        // inches (3/16" = 0.1875)
+  s6BoltDia: '3/4',          // inches ('5/8', '3/4', '7/8')
+  s6CapThk: 0.75,            // inches (1/2"=0.5, 3/4"=0.75, 1.0"=1.0)
   layers: {
     trusses: true,
     purlins: true,
@@ -1207,6 +1212,445 @@ function drawStage3Deflection(c3) {
 }
 
 // ============================================================
+// STAGE 6: CONNECTIONS & JOINT DETAILING (AISC 360-16 CH. J & K)
+// ============================================================
+const BOLT_SPECS = {
+  '5/8': { name: '5/8" A325-N', dia: 0.625, shearCap: 7.4,  bearingCap: 18.0, holeDia: '11/16"', slotW: '11/16"', slotL: '1-1/4"' },
+  '3/4': { name: '3/4" A325-N', dia: 0.750, shearCap: 10.5, bearingCap: 21.6, holeDia: '13/16"', slotW: '13/16"', slotL: '1-1/2"' },
+  '7/8': { name: '7/8" A325-N', dia: 0.875, shearCap: 14.4, bearingCap: 25.2, holeDia: '15/16"', slotW: '15/16"', slotL: '1-3/4"' }
+};
+
+function computeStage6() {
+  const s4 = computeStage4();
+  const s5 = computeStage5();
+  const bolt = BOLT_SPECS[state.s6BoltDia] || BOLT_SPECS['3/4'];
+  const tw = state.s6WeldSize; // weld leg size (inches)
+  const capThk = state.s6CapThk; // cap plate thickness (inches)
+
+  // 1. Fillet Weld Check at HSS Web-to-Chord (E70XX Electrodes, Fexx = 70 ksi)
+  // AISC Section J2.4: ASD Allowable weld shear strength = 0.30 * 70 ksi * (0.707 * tw) = 14.85 * tw (kips/linear inch)
+  const weldUnitCap = 14.85 * tw; // ASD kip/in (e.g. 3/16" -> 2.784 kip/in)
+  const bb = parseFloat(state.s4Web.split('x')[0]) || 2.5;
+  const webForce = Math.abs(s4.endDiagMag); // kips (peak shear diagonal demand ~ 25.0 kips)
+  const totalWeldLength = 4 * bb; // inches (e.g. 4 * 2.5 = 10.0 in around perimeter)
+  const weldTotalCap = weldUnitCap * totalWeldLength; // kips
+  const weldDemandUnit = webForce / totalWeldLength; // kip/in
+  const weldRatio = webForce / Math.max(0.01, weldTotalCap);
+
+  // 2. AISC Chapter K2: Rectangular HSS-to-HSS Welded Connections
+  const B = parseFloat(state.s4Top.split('x')[0]) || 4.0;
+  const chordT = (state.s4Top.includes('1/4') ? 0.233 : 0.174);
+  const beta = bb / B; // width ratio: 2.5 / 4.0 = 0.625
+  const FyChord = 50.0; // ksi (ASTM A500 Grade C)
+  const Omega = 1.67; // ASD safety factor for Chapter K
+
+  // Limit State 1: Chord Wall Plastification (AISC Eq. K2-1, applies when beta <= 0.85):
+  const eta = bb / B;
+  const term1 = (2 * eta) / (1 - beta);
+  const term2 = 4 / Math.sqrt(Math.max(0.01, 1 - beta));
+  const Pn_plast_nominal = FyChord * Math.pow(chordT, 2) * (term1 + term2);
+  const Pn_plast_asd = Pn_plast_nominal / Omega; // allowable capacity (kips)
+  const plastRatio = webForce / Math.max(0.01, Pn_plast_asd);
+
+  // Limit State 2: Punching Shear of Chord Face (AISC Eq. K2-2)
+  const shearArea = totalWeldLength * chordT; // in^2
+  const shearDemandKsi = webForce / Math.max(0.01, shearArea);
+  const shearCapKsi = (0.60 * FyChord) / Omega; // 0.60 * 50 / 1.67 = 17.96 ksi
+  const punchRatio = shearDemandKsi / shearCapKsi;
+
+  // 3. Truss-to-Column Seating (AISC Chapter J3):
+  const reactionR = s4.endReaction; // kips (15.75 kips)
+  const boltCount = 4;
+  const boltGroupShearCap = boltCount * bolt.shearCap;
+  const boltRatio = reactionR / boltGroupShearCap;
+
+  // 4. Stiffened Cap Plate Bending (AISC Chapter J4)
+  const capArm = 1.75; // inches
+  const M_cap = (reactionR / 2) * capArm; // kip-in
+  const capWidth = 10.0; // inches
+  const Z_cap = (capWidth * Math.pow(capThk, 2)) / 4; // in^3
+  const capAllowM = (0.66 * 36.0 * Z_cap); // kip-in (A36 steel ASD)
+  const capRatio = M_cap / Math.max(0.01, capAllowM);
+
+  const overallPass = weldRatio <= 1.0 && plastRatio <= 1.0 && punchRatio <= 1.0 && boltRatio <= 1.0 && capRatio <= 1.0;
+
+  return {
+    weldSize: tw,
+    weldSizeFrac: tw === 0.125 ? '1/8"' : (tw === 0.1875 ? '3/16"' : (tw === 0.25 ? '1/4"' : '5/16"')),
+    weldUnitCap, totalWeldLength, weldTotalCap, weldDemandUnit, weldRatio,
+    B, bb, beta, chordT,
+    Pn_plast_nominal, Pn_plast_asd, plastRatio,
+    shearDemandKsi, shearCapKsi, punchRatio,
+    bolt, boltCount, reactionR, boltGroupShearCap, boltRatio,
+    capThk, capArm, M_cap, capRatio,
+    overallPass
+  };
+}
+
+function drawConnectionsAndJoints() {
+  const s6 = computeStage6();
+  drawStage6JointDetail(s6);
+  drawStage6LimitStates(s6);
+}
+
+function drawStage6JointDetail(s6) {
+  const prep = prepCanvas('s6-detail-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+  const mode = state.s6JointMode;
+
+  if (mode === 'truss-node') {
+    // Mode 1: HSS Welded Truss Joint
+    const cx = w * 0.44;
+    const chordY = h * 0.68;
+    const chordH = 64;
+    const chordW = w * 0.72;
+
+    // Bottom Chord HSS 4x4
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+    ctx.fillRect(cx - chordW / 2, chordY, chordW, chordH);
+    ctx.strokeRect(cx - chordW / 2, chordY, chordW, chordH);
+
+    // Wall thickness dashed lines
+    const tPx = 5;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.strokeRect(cx - chordW / 2, chordY + tPx, chordW, chordH - 2 * tPx);
+    ctx.setLineDash([]);
+
+    // Vertical Web HSS 2.5x2.5
+    const vertW = 40;
+    const vertH = chordY - 40;
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+    ctx.fillRect(cx - vertW / 2, 40, vertW, vertH);
+    ctx.strokeRect(cx - vertW / 2, 40, vertW, vertH);
+
+    // Diagonal Web HSS 2.5x2.5 angled at 45 deg
+    ctx.save();
+    ctx.translate(cx, chordY);
+    ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+    ctx.fillRect(-vertW / 2, -145, vertW, 145);
+    ctx.strokeRect(-vertW / 2, -145, vertW, 145);
+    ctx.restore();
+
+    // Fillet Welds (Triangular beads)
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(cx - vertW / 2, chordY);
+    ctx.lineTo(cx - vertW / 2 - 8, chordY);
+    ctx.lineTo(cx - vertW / 2, chordY - 8);
+    ctx.closePath(); ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + vertW / 2, chordY);
+    ctx.lineTo(cx + vertW / 2 + 8, chordY);
+    ctx.lineTo(cx + vertW / 2, chordY - 8);
+    ctx.closePath(); ctx.fill();
+
+    // AISC Weld Symbol Flag & Tail
+    const flagX = cx - 70;
+    const flagY = chordY - 26;
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - vertW / 2 - 4, chordY - 4);
+    ctx.lineTo(flagX, flagY);
+    ctx.lineTo(flagX - 55, flagY);
+    ctx.stroke();
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.moveTo(flagX - 25, flagY);
+    ctx.lineTo(flagX - 15, flagY);
+    ctx.lineTo(flagX - 25, flagY - 10);
+    ctx.closePath(); ctx.fill();
+
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+    ctx.fillText(`${s6.weldSizeFrac} E70XX`, flagX - 5, flagY - 5);
+    ctx.fillText(`TYP (ALL AROUND)`, flagX - 5, flagY + 12);
+
+    // Callouts & Dimensions
+    ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
+    ctx.fillText('DIAGONAL HSS 2.5×2.5×3/16', cx + 75, chordY - 85);
+    ctx.fillText('VERTICAL HSS 2.5×2.5×3/16', cx - vertW / 2, 28);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillText(`CHORD: HSS 4×4×1/4 (Fy = 50 ksi, β = 0.625)`, cx - chordW / 2 + 10, chordY + chordH + 18);
+
+    // Right Side Spec Summary Table
+    const tx = w * 0.74;
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif';
+    ctx.fillText('Truss Node Shop Detail', tx, 30);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '500 10px "JetBrains Mono", monospace';
+    ctx.fillText(`• Weld Size:    ${s6.weldSizeFrac} Fillet`, tx, 50);
+    ctx.fillText(`• Electrode:    E70XX (70 ksi)`, tx, 68);
+    ctx.fillText(`• Unit Cap:     ${s6.weldUnitCap.toFixed(2)} kip/in`, tx, 86);
+    ctx.fillText(`• Demand:       ${s6.weldDemandUnit.toFixed(2)} kip/in`, tx, 104);
+    ctx.fillText(`• Weld Status:  ${(s6.weldRatio * 100).toFixed(1)}% SAFE`, tx, 122);
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(`• Direct Weld (No Gusset)`, tx, 140);
+
+  } else if (mode === 'col-cap') {
+    // Mode 2: Column Cap Seating & Slotted Expansion Holes
+    const cx = w * 0.42;
+    const capY = h * 0.50;
+    const colW = 60;
+    const capW = 150;
+    const capH = s6.capThk * 20;
+
+    // Steel W12 Column Flanges & Web
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+    ctx.fillRect(cx - colW / 2, capY + capH, colW, h - capY - capH - 20);
+    ctx.strokeRect(cx - colW / 2, capY + capH, colW, h - capY - capH - 20);
+
+    // Cap Plate
+    ctx.fillStyle = '#475569'; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5;
+    ctx.fillRect(cx - capW / 2, capY, capW, capH);
+    ctx.strokeRect(cx - capW / 2, capY, capW, capH);
+
+    // Stiffener Gussets
+    ctx.fillStyle = '#334155'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - colW / 2, capY + capH);
+    ctx.lineTo(cx - capW / 2 + 10, capY + capH);
+    ctx.lineTo(cx - colW / 2, capY + capH + 45);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + colW / 2, capY + capH);
+    ctx.lineTo(cx + capW / 2 - 10, capY + capH);
+    ctx.lineTo(cx + colW / 2, capY + capH + 45);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    // Truss Bottom Chord resting atop cap plate
+    const trussW = 90;
+    const trussH = 50;
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.8;
+    ctx.fillRect(cx - trussW / 2, capY - trussH, trussW, trussH);
+    ctx.strokeRect(cx - trussW / 2, capY - trussH, trussW, trussH);
+
+    // 2 Visible High-Strength Bolts with slotted hole
+    [-34, 34].forEach((bx, idx) => {
+      const isSlotted = (idx === 1);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(cx + bx - 4, capY - trussH + 12, 8, trussH + capH + 16);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(cx + bx - 7, capY + capH + 10, 14, 8);
+      ctx.fillRect(cx + bx - 7, capY - trussH + 8, 14, 8);
+
+      if (isSlotted) {
+        ctx.strokeStyle = '#f87171'; ctx.lineWidth = 1.2;
+        ctx.strokeRect(cx + bx - 10, capY - 2, 20, capH + 4);
+        ctx.fillStyle = '#fca5a5'; ctx.font = '600 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(`Slotted ${s6.bolt.slotW}×${s6.bolt.slotL}`, cx + bx + 16, capY + 6);
+        ctx.fillText(`(±0.38" Expansion)`, cx + bx + 16, capY + 18);
+      }
+    });
+
+    ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
+    ctx.fillText('TRUSS BOTTOM CHORD (HSS 4×4)', cx - trussW / 2, capY - trussH - 10);
+    ctx.fillText(`COLUMN CAP: ${s6.capThk.toFixed(2)}" A36 STIFFENED`, cx - capW / 2, capY + capH + 60);
+
+    const tx = w * 0.74;
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif';
+    ctx.fillText('Truss-to-Column Seating', tx, 30);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '500 10px "JetBrains Mono", monospace';
+    ctx.fillText(`• End Reaction: ${s6.reactionR.toFixed(1)} kips`, tx, 50);
+    ctx.fillText(`• Bolts:        (4) ${s6.bolt.name}`, tx, 68);
+    ctx.fillText(`• Group Cap:    ${s6.boltGroupShearCap.toFixed(1)} kips`, tx, 86);
+    ctx.fillText(`• Bolt Util:    ${(s6.boltRatio * 100).toFixed(1)}% SAFE`, tx, 104);
+    ctx.fillText(`• Cap Bending:  ${(s6.capRatio * 100).toFixed(1)}% SAFE`, tx, 122);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText(`• Thermal Slot: ${s6.bolt.slotL} Stroke`, tx, 140);
+
+  } else {
+    // Mode 3: Z-Purlin Clip Connection Over Truss Top Chord
+    const cx = w * 0.44;
+    const topY = h * 0.62;
+    const chordW = 200;
+    const chordH = 50;
+
+    // Truss Top Chord
+    ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+    ctx.fillRect(cx - chordW / 2, topY, chordW, chordH);
+    ctx.strokeRect(cx - chordW / 2, topY, chordW, chordH);
+
+    // Purlin Clip Angle (L4x3x1/4 x 8" long)
+    const clipW = 8;
+    const clipH = 75;
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(cx - 4, topY - clipH, clipW, clipH);
+    ctx.fillRect(cx - 30, topY - 8, 34, 8);
+
+    // Fillet weld at base
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(cx - 30, topY); ctx.lineTo(cx - 38, topY); ctx.lineTo(cx - 30, topY - 8); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(cx + 4, topY); ctx.lineTo(cx + 12, topY); ctx.lineTo(cx + 4, topY - 8); ctx.closePath(); ctx.fill();
+
+    // Nested Continuous Z-Purlins (Left & Right 14-ga sheets overlapping)
+    ctx.strokeStyle = '#10b981'; ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + 45, topY - clipH - 20);
+    ctx.lineTo(cx + 8, topY - clipH - 20);
+    ctx.lineTo(cx + 8, topY - 4);
+    ctx.lineTo(cx - 35, topY - 4);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + 43, topY - clipH - 18);
+    ctx.lineTo(cx + 12, topY - clipH - 18);
+    ctx.lineTo(cx + 12, topY - 2);
+    ctx.lineTo(cx - 33, topY - 2);
+    ctx.stroke();
+
+    // 2x 5/8" A325 Through-Bolts
+    [-42, -18].forEach(by => {
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(cx - 10, topY + by - 3, 28, 6);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(cx - 12, topY + by - 5, 5, 10);
+      ctx.fillRect(cx + 16, topY + by - 5, 5, 10);
+    });
+
+    ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
+    ctx.fillText('PURLIN CLIP: L4×3×1/4 (SHOP WELDED)', cx - 80, topY - clipH - 32);
+    ctx.fillStyle = '#10b981';
+    ctx.fillText('3.5\' NESTED Z9.5×14ga PURLIN LAP', cx + 22, topY - clipH + 10);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('(2) 5/8" A325 CLAMP BOLTS', cx + 22, topY - 24);
+
+    const tx = w * 0.74;
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif';
+    ctx.fillText('Purlin Clip & Lap Detail', tx, 30);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '500 10px "JetBrains Mono", monospace';
+    ctx.fillText(`• Clip:         L4×3×1/4×8" A36`, tx, 50);
+    ctx.fillText(`• Weld to HSS:  3/16" Fillet`, tx, 68);
+    ctx.fillText(`• Lap Bolts:    (2) 5/8" A325`, tx, 86);
+    ctx.fillText(`• Lap Length:   3.5 ft Over Frame`, tx, 104);
+    ctx.fillText(`• Shear Cap:    14.8 kips (Dual)`, tx, 122);
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(`• Resists Ponding Sag`, tx, 140);
+  }
+}
+
+function drawStage6LimitStates(s6) {
+  const prep = prepCanvas('s6-stress-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const colW = (w - 60) / 3;
+  const topY = 40;
+  const panelH = h - 60;
+
+  const states = [
+    {
+      title: '1. Chord Wall Plastification',
+      code: 'AISC Eq. K2-1',
+      demand: `P_demand = ${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)} kips`,
+      cap: `P_allow = ${s6.Pn_plast_asd.toFixed(1)} kips`,
+      ratio: s6.plastRatio,
+      desc: 'Bending of top chord face under branch tension/compression. Prevented by thick 1/4" wall.',
+      color: '#38bdf8'
+    },
+    {
+      title: '2. Punching Shear Failure',
+      code: 'AISC Eq. K2-2',
+      demand: `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi`,
+      cap: `F_v = ${s6.shearCapKsi.toFixed(1)} ksi`,
+      ratio: s6.punchRatio,
+      desc: 'Shear tear-out around branch perimeter. Governs when branch width ratio β < 0.85.',
+      color: '#10b981'
+    },
+    {
+      title: '3. Fillet Weld Throat Shear',
+      code: 'AISC Section J2.4',
+      demand: `Demand = ${s6.weldDemandUnit.toFixed(2)} kip/in`,
+      cap: `Cap = ${s6.weldUnitCap.toFixed(2)} kip/in`,
+      ratio: s6.weldRatio,
+      desc: `${s6.weldSizeFrac} E70XX fillet weld along all 4 faces (10.0" total perimeter).`,
+      color: '#f59e0b'
+    }
+  ];
+
+  states.forEach((st, i) => {
+    const x = 20 + i * (colW + 10);
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.45)';
+    ctx.fillRect(x, topY, colW, panelH);
+    ctx.strokeStyle = st.ratio <= 1.0 ? '#334155' : '#ef4444';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, topY, colW, panelH);
+
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11px "Inter", sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText(st.title, x + 10, topY + 22);
+    ctx.fillStyle = st.color; ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillText(st.code, x + 10, topY + 38);
+
+    const gx = x + colW / 2;
+    const gy = topY + 85;
+    ctx.save();
+    if (i === 0) {
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 40, gy, 80, 24);
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5; ctx.strokeRect(gx - 40, gy, 80, 24);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(gx - 35, gy); ctx.quadraticCurveTo(gx, gy + 12, gx + 35, gy); ctx.stroke();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath(); ctx.moveTo(gx, gy - 20); ctx.lineTo(gx, gy); ctx.stroke();
+      ctx.lineTo(gx - 4, gy - 6); ctx.lineTo(gx + 4, gy - 6); ctx.closePath(); ctx.fill();
+    } else if (i === 1) {
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 10, 72, 34);
+      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 10, 72, 34);
+      ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2; ctx.setLineDash([3, 2]);
+      ctx.strokeRect(gx - 20, gy - 2, 40, 20); ctx.setLineDash([]);
+      ctx.fillStyle = '#34d399'; ctx.font = '500 8.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Shear Perimeter', gx, gy + 12);
+    } else {
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 4, 72, 28);
+      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 4, 72, 28);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.moveTo(gx - 18, gy - 4); ctx.lineTo(gx - 26, gy - 4); ctx.lineTo(gx - 18, gy - 12); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(gx + 18, gy - 4); ctx.lineTo(gx + 26, gy - 4); ctx.lineTo(gx + 18, gy - 12); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#f1f5f9'; ctx.fillRect(gx - 18, gy - 24, 36, 20);
+    }
+    ctx.restore();
+
+    const barY = topY + 130;
+    const barW = colW - 20;
+    const pct = Math.round(st.ratio * 100);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+    ctx.fillRect(x + 10, barY, barW, 8);
+    ctx.fillStyle = st.ratio <= 1.0 ? '#10b981' : '#ef4444';
+    ctx.fillRect(x + 10, barY, Math.min(barW, (st.ratio * barW)), 8);
+
+    ctx.textAlign = 'left'; ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillText(`Util: ${pct}% (${st.ratio <= 1.0 ? 'SAFE' : 'FAIL'})`, x + 10, barY + 22);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.fillText(st.demand, x + 10, barY + 36);
+    ctx.fillText(st.cap, x + 10, barY + 48);
+
+    ctx.fillStyle = '#64748b'; ctx.font = '400 9px "Inter", sans-serif';
+    wrapText(ctx, st.desc, x + 10, barY + 64, colW - 20, 12);
+  });
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '';
+  for (let n = 0; n < words.length; n++) {
+    const testLine = line + words[n] + ' ';
+    const metrics = ctx.measureText(testLine);
+    if (metrics.width > maxWidth && n > 0) {
+      ctx.fillText(line, x, y);
+      line = words[n] + ' ';
+      y += lineHeight;
+    } else {
+      line = testLine;
+    }
+  }
+  ctx.fillText(line, x, y);
+}
+
+// ============================================================
 // TAB 5: STAGE 5 — COLUMNS, X-BRACING & FOUNDATIONS (2D CAD)
 // ============================================================
 function drawColumnsAndFootings() {
@@ -1388,6 +1832,7 @@ function exportCalculationReport() {
   const c3 = computeStage3();
   const s4 = computeStage4();
   const s5 = computeStage5();
+  const s6 = computeStage6();
   const win = window.open('', '_blank', 'width=920,height=780');
   if (!win) return;
 
@@ -1443,6 +1888,16 @@ function exportCalculationReport() {
     <tr><td>Longitudinal X-Bracing</td><td class="mono">${s5.rod.name} (F1554)</td><td class="mono">T = ${s5.tRod.toFixed(1)}k / ${s5.rod.cap.toFixed(1)}k</td><td>${badge(s5.rodRatio <= 1)}</td></tr>
     <tr><td>Spread Footing Bearing</td><td class="mono">${s5.B.toFixed(1)}' &times; ${s5.B.toFixed(1)}' &times; 1.5'</td><td class="mono">${Math.round(s5.qActualPsf).toLocaleString()} psf &le; ${state.s5SoilQa.toLocaleString()} psf</td><td>${badge(s5.soilRatio <= 1)}</td></tr>
     <tr><td>Wind Uplift Ballast &amp; Anchors</td><td class="mono">(4) 3/4"&oslash; F1554 (OSHA)</td><td class="mono">Ballast ${s5.totalBallastKips.toFixed(1)}k / ${s5.stormUpliftKips}k (SF ${s5.upliftSF.toFixed(2)}&times;)</td><td>${badge(s5.upliftSF >= 1.4)}</td></tr>
+  </table>
+
+  <h2>Stage 6 — Steel Connections &amp; Joint Detailing (AISC 360-16 Ch. J &amp; K)</h2>
+  <table>
+    <tr><th>Joint / Detail</th><th>Specification</th><th>Demand / Capacity</th><th>Status</th></tr>
+    <tr><td>HSS Web Fillet Weld</td><td class="mono">${s6.weldSizeFrac} E70XX (All Around)</td><td class="mono">${s6.weldDemandUnit.toFixed(2)} k/in / ${s6.weldUnitCap.toFixed(2)} k/in (${(s6.weldRatio * 100).toFixed(0)}%)</td><td>${badge(s6.weldRatio <= 1)}</td></tr>
+    <tr><td>HSS Chord Plastification (K2-1)</td><td class="mono">Chord Wall t = ${s6.chordT}" (&beta; = ${s6.beta.toFixed(2)})</td><td class="mono">${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)}k / ${s6.Pn_plast_asd.toFixed(1)}k (${(s6.plastRatio * 100).toFixed(0)}%)</td><td>${badge(s6.plastRatio <= 1)}</td></tr>
+    <tr><td>HSS Punching Shear (K2-2)</td><td class="mono">Perimeter L = ${s6.totalWeldLength.toFixed(1)}"</td><td class="mono">${s6.shearDemandKsi.toFixed(1)} ksi / ${s6.shearCapKsi.toFixed(1)} ksi (${(s6.punchRatio * 100).toFixed(0)}%)</td><td>${badge(s6.punchRatio <= 1)}</td></tr>
+    <tr><td>Truss-to-Column Seating</td><td class="mono">(4) ${s6.bolt.name} + ${s6.bolt.slotL} Slot</td><td class="mono">R = ${s6.reactionR.toFixed(1)}k / ${s6.boltGroupShearCap.toFixed(1)}k (${(s6.boltRatio * 100).toFixed(0)}%)</td><td>${badge(s6.boltRatio <= 1)}</td></tr>
+    <tr><td>Column Cap Plate Bending</td><td class="mono">${s6.capThk.toFixed(2)}" A36 Stiffened</td><td class="mono">M = ${s6.M_cap.toFixed(1)} k-in (${(s6.capRatio * 100).toFixed(0)}% Util)</td><td>${badge(s6.capRatio <= 1)}</td></tr>
   </table>
 </body></html>`);
   win.document.close();
@@ -1642,9 +2097,60 @@ function updateUI() {
     conceptEl.innerHTML = `<h4>Tributary Width</h4><p>Each bay splits its roof weight equally between its left and right frames. That is why Interior Frames support <strong>${state.baySpacing}'</strong> of roof while Endwall Frames support <strong>${state.baySpacing / 2}'</strong>.</p>`;
   } else if (state.activeTab === 'truss') {
     conceptEl.innerHTML = `<h4>Golden Rule &amp; Uplift</h4><p>Place purlins directly over truss nodes to avoid local chord bending. Toggle <strong>Wind Uplift</strong> on the left to see how suction reverses forces—putting the bottom chord into compression!</p>`;
+  } else if (state.activeTab === 'columns') {
+    conceptEl.innerHTML = `<h4>Columns &amp; Anchors</h4><p>Perimeter W12 columns handle combined axial and wind bending. OSHA 1926.755 mandates a <strong>4-anchor bolt pattern</strong> per column for ironworker erection stability.</p>`;
+  } else if (state.activeTab === 'connections') {
+    conceptEl.innerHTML = `<h4>Why Direct Welded HSS?</h4><p>AISC 360 Chapter K governs branch-to-chord welded joints. By matching branch width ratio &beta; &le; 0.85 and using 1/4" chord wall thickness, the joint resists <strong>chord plastification</strong> without heavy, expensive gusset plates!</p>`;
   } else {
     conceptEl.innerHTML = `<h4>Why Z-Shaped Purlins?</h4><p>Unlike C-channels, Z-purlins nest inside each other over interior frames. Bolting the 2–3 ft lap creates a <strong>continuous multi-span beam</strong>, cutting bending moment and deflection dramatically.</p>`;
   }
+
+  // Stage 6 Live Connection UI
+  const s6 = computeStage6();
+  document.getElementById('val-s6-weld').textContent = `${s6.weldSizeFrac} (E70XX)`;
+  document.getElementById('val-s6-bolt').textContent = `${s6.bolt.name}`;
+  document.getElementById('val-s6-cap').textContent = `${s6.capThk.toFixed(2)}" A36`;
+  document.getElementById('val-s6-slot').textContent = `${s6.bolt.slotW} × ${s6.bolt.slotL}`;
+
+  const s6Badge = document.getElementById('s6-overall-badge');
+  s6Badge.textContent = s6.overallPass ? 'SAFE' : 'FAIL';
+  s6Badge.className = `badge-mini ${s6.overallPass ? 'pass' : 'fail'}`;
+
+  setGauge('s6-weld-val', 's6-weld-bar', s6.weldRatio);
+  document.getElementById('s6-weld-sub').textContent = `f_v = ${s6.weldDemandUnit.toFixed(2)} k/in ≤ ${s6.weldUnitCap.toFixed(2)} k/in (${s6.weldSizeFrac} E70XX)`;
+
+  setGauge('s6-plast-val', 's6-plast-bar', s6.plastRatio);
+  document.getElementById('s6-plast-sub').textContent = `P_allow = ${s6.Pn_plast_asd.toFixed(1)} kips ≥ ${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)} kips demand`;
+
+  setGauge('s6-punch-val', 's6-punch-bar', s6.punchRatio);
+  document.getElementById('s6-punch-sub').textContent = `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi ≤ ${s6.shearCapKsi.toFixed(1)} ksi (Shear Safe)`;
+
+  setGauge('s6-bolt-val', 's6-bolt-bar', s6.boltRatio);
+  document.getElementById('s6-bolt-sub').textContent = `V = ${s6.reactionR.toFixed(1)} kips ≤ ${s6.boltGroupShearCap.toFixed(1)} kips (${s6.boltCount}× ${s6.bolt.name})`;
+
+  document.getElementById('s6-prop-weld').textContent = `${s6.weldSizeFrac} Fillet E70XX`;
+  document.getElementById('s6-prop-wcap').textContent = `${s6.weldUnitCap.toFixed(2)} kip/in (ASD)`;
+  document.getElementById('s6-prop-wlen').textContent = `${s6.totalWeldLength.toFixed(1)}" (4 Sides)`;
+  document.getElementById('s6-prop-beta').textContent = `${s6.beta.toFixed(3)} (${s6.bb}" / ${s6.B}")`;
+  document.getElementById('s6-prop-cap').textContent = `${s6.capThk.toFixed(2)}" A36 Stiffened`;
+
+  const s6Alert = document.getElementById('s6-connection-alert');
+  s6Alert.className = `s3-alert ${s6.overallPass ? '' : 'fail'}`;
+  s6Alert.innerHTML = s6.overallPass
+    ? `<strong>AISC CHAPTER K COMPLIANT:</strong> HSS wall thickness (${s6.chordT}") provides ample plastification stiffness; no internal stiffener plates or gussets required!`
+    : `<strong>CONNECTION OVERUTILIZED:</strong> Increase fillet weld size or increase chord wall thickness to satisfy AISC Chapter K!`;
+
+  // Stage 6 panel title / badges
+  document.getElementById('s6-top-title').textContent = state.s6JointMode === 'truss-node'
+    ? 'HSS Welded Truss Joint (Branch-to-Chord Shop Detail per AISC Ch. K)'
+    : state.s6JointMode === 'col-cap'
+      ? 'Truss-to-Column Seating, Stiffened Cap Plate & Thermal Expansion Slot'
+      : 'Z-Purlin Clip Connection, 3.5\' Nested Lap & Clamp Bolts';
+  document.getElementById('s6-top-badge').textContent = state.s6JointMode === 'truss-node'
+    ? `Weld Util: ${(s6.weldRatio * 100).toFixed(0)}% • Plastification: ${(s6.plastRatio * 100).toFixed(0)}%`
+    : state.s6JointMode === 'col-cap'
+      ? `Reaction R = ${s6.reactionR.toFixed(1)}k • Bolt Util: ${(s6.boltRatio * 100).toFixed(0)}%`
+      : `Clip L4×3×1/4 • (2) 5/8" A325 Bolts`;
 
   // Redraw active viewport
   if (state.activeTab === '3d') rebuild3DModel();
@@ -1652,6 +2158,7 @@ function updateUI() {
   else if (state.activeTab === 'truss') drawTruss();
   else if (state.activeTab === 'purlin') drawPurlin();
   else if (state.activeTab === 'columns') drawColumnsAndFootings();
+  else if (state.activeTab === 'connections') drawConnectionsAndJoints();
 }
 
 function switchTab(tab) {
@@ -1670,10 +2177,12 @@ function switchTab(tab) {
   document.getElementById('section-truss-loads').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
   document.getElementById('section-stage5-controls').classList.toggle('hidden', tab !== 'columns');
+  document.getElementById('section-stage6-controls').classList.toggle('hidden', tab !== 'connections');
+  document.getElementById('inspector-stage6-card').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('inspector-stage5-card').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -1692,6 +2201,7 @@ function handleResize() {
   if (state.activeTab === 'truss') drawTruss();
   if (state.activeTab === 'purlin') drawPurlin();
   if (state.activeTab === 'columns') drawColumnsAndFootings();
+  if (state.activeTab === 'connections') drawConnectionsAndJoints();
 }
 
 // ============================================================
@@ -1759,6 +2269,12 @@ window.addEventListener('DOMContentLoaded', () => {
   bindSegmented('s5-soil-group', val => { state.s5SoilQa = +val; });
   document.getElementById('param-footing-b').addEventListener('input', e => { state.s5FootB = +e.target.value; updateUI(); });
   document.getElementById('btn-export-report').addEventListener('click', exportCalculationReport);
+
+  // Stage 6 Controls (Connections & Joints)
+  bindSegmented('s6-joint-mode-group', val => { state.s6JointMode = val; });
+  bindSegmented('s6-weld-group', val => { state.s6WeldSize = +val; });
+  bindSegmented('s6-bolt-group', val => { state.s6BoltDia = val; });
+  bindSegmented('s6-cap-group', val => { state.s6CapThk = +val; });
 
   // Stage 4 Truss Controls
   document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });

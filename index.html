@@ -54,6 +54,10 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="3" x2="12" y2="17"></line><rect x="4" y="17" width="16" height="4" rx="1"></rect></svg>
           Columns &amp; Footings
         </button>
+        <button class="view-tab" data-tab="connections" role="tab" aria-selected="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7" cy="7" r="3"></circle><circle cx="17" cy="17" r="3"></circle><line x1="9.12" y1="9.12" x2="14.88" y2="14.88"></line><path d="M14.88 9.12L9.12 14.88"></path></svg>
+          Connections &amp; Joints
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -235,6 +239,70 @@
           <p class="helper-note" id="load-case-note">
             Gravity (21 psf &rarr; 525 plf): Top chord in <strong>compression</strong>, bottom chord in <strong>tension</strong>. Hover any member to inspect FEA forces.
           </p>
+        </div>
+
+        <!-- STAGE 6: CONNECTIONS & JOINT DETAILING CONTROLS (Visible in Connections Tab) -->
+        <div class="sidebar-section hidden" id="section-stage6-controls">
+          <div class="section-header">
+            <span>Stage 6: Connection Detailing</span>
+            <span class="unit-tag">AISC Ch. J &amp; K</span>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label"><label>Joint Detail View</label></div>
+            <div class="segmented-control" id="s6-joint-mode-group">
+              <button type="button" class="seg-btn active" data-val="truss-node">HSS Node</button>
+              <button type="button" class="seg-btn" data-val="col-cap">Column Cap</button>
+              <button type="button" class="seg-btn" data-val="purlin-clip">Purlin Clip</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="s6-weld-size">Fillet Weld Size (t<sub>w</sub>)</label>
+              <span class="mono-val" id="val-s6-weld">3/16" (E70XX)</span>
+            </div>
+            <div class="segmented-control" id="s6-weld-group">
+              <button type="button" class="seg-btn" data-val="0.125">1/8"</button>
+              <button type="button" class="seg-btn active" data-val="0.1875">3/16"</button>
+              <button type="button" class="seg-btn" data-val="0.25">1/4"</button>
+              <button type="button" class="seg-btn" data-val="0.3125">5/16"</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="s6-bolt-dia">High-Strength Bolt Spec</label>
+              <span class="mono-val" id="val-s6-bolt">3/4" A325-N</span>
+            </div>
+            <div class="segmented-control" id="s6-bolt-group">
+              <button type="button" class="seg-btn" data-val="5/8">5/8"&oslash;</button>
+              <button type="button" class="seg-btn active" data-val="3/4">3/4"&oslash;</button>
+              <button type="button" class="seg-btn" data-val="7/8">7/8"&oslash;</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="s6-cap-thk">Column Cap Plate Thickness</label>
+              <span class="mono-val" id="val-s6-cap">3/4" A36</span>
+            </div>
+            <div class="segmented-control" id="s6-cap-group">
+              <button type="button" class="seg-btn" data-val="0.5">1/2"</button>
+              <button type="button" class="seg-btn active" data-val="0.75">3/4"</button>
+              <button type="button" class="seg-btn" data-val="1.0">1.0"</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Thermal Expansion Slot</label>
+              <span class="mono-val text-amber" id="val-s6-slot">13/16" &times; 1-1/2"</span>
+            </div>
+            <p class="helper-note" style="margin-top:4px;">
+              Longitudinal slots at one column line permit &plusmn;0.38" temperature expansion across 60 ft, preventing unwanted lateral frame thrust.
+            </p>
+          </div>
         </div>
 
         <!-- STAGE 5: COLUMNS, BRACING & FOUNDATIONS CONTROLS (Visible in Columns Tab) -->
@@ -424,6 +492,25 @@
             </div>
           </div>
         </section>
+        <!-- STAGE 6: CONNECTIONS & JOINT DETAILING VIEW -->
+        <section id="view-connections" class="viewport-pane">
+          <div class="stage3-grid">
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span id="s6-top-title">Joint Detail CAD Drawing &mdash; Welded / Bolted Assembly</span>
+                <span class="mono-val text-sky" id="s6-top-badge">AISC 360-16 Chapter K &bull; Fillet Weld &bull; Bolt Shear</span>
+              </div>
+              <canvas id="s6-detail-canvas" class="s3-canvas"></canvas>
+            </div>
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span id="s6-bot-title">Connection Limit States Diagram &amp; Weld Stress Distribution</span>
+                <span class="mono-val text-emerald" id="s6-bot-badge">Chord Plastification &bull; Punching Shear Check</span>
+              </div>
+              <canvas id="s6-stress-canvas" class="s3-canvas"></canvas>
+            </div>
+          </div>
+        </section>
       </main>
 
       <!-- RIGHT PROPERTIES & ENGINEERING INSPECTOR -->
@@ -449,6 +536,62 @@
               <span class="kpi-label">Total Frames</span>
               <span class="kpi-value mono-val" id="kpi-frames">5</span>
             </div>
+          </div>
+        </div>
+
+        <!-- STAGE 6: CONNECTIONS & JOINT DETAILING CHECKS (Visible in Connections Tab) -->
+        <div class="sidebar-section hidden" id="inspector-stage6-card">
+          <div class="section-header">
+            <span>AISC 360-16 Ch. J &amp; K Checks</span>
+            <span class="badge-mini pass" id="s6-overall-badge">SAFE</span>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>1. Fillet Weld Capacity (R<sub>n</sub> / &Omega;)</span>
+              <strong class="mono-val" id="s6-weld-val">68.2%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s6-weld-bar" style="width:68%;"></div></div>
+            <div class="check-sub mono-val" id="s6-weld-sub">f_v = 1.67 k/in &le; 2.78 k/in (3/16" E70XX)</div>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>2. HSS Chord Wall Plastification (K2-1)</span>
+              <strong class="mono-val" id="s6-plast-val">52.4%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s6-plast-bar" style="width:52%;"></div></div>
+            <div class="check-sub mono-val" id="s6-plast-sub">P_n / &Omega; = 47.7 kips &ge; 25.0 kips demand</div>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>3. HSS Punching Shear &amp; Sidewall Yield (K2-2)</span>
+              <strong class="mono-val" id="s6-punch-val">44.8%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s6-punch-bar" style="width:45%;"></div></div>
+            <div class="check-sub mono-val" id="s6-punch-sub">t_chord = 0.233" &ge; t_branch &bull; Shear Safe</div>
+          </div>
+
+          <div class="check-block">
+            <div class="check-row">
+              <span>4. High-Strength Bolt Shear &amp; Bearing (J3)</span>
+              <strong class="mono-val" id="s6-bolt-val">37.5%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill pass" id="s6-bolt-bar" style="width:38%;"></div></div>
+            <div class="check-sub mono-val" id="s6-bolt-sub">V = 15.75 kips &le; 42.0 kips (4&times; 3/4" A325)</div>
+          </div>
+
+          <div class="s3-alert" id="s6-connection-alert">
+            <strong>AISC CHAPTER K COMPLIANT:</strong> HSS wall thickness provides ample plastification stiffness; no internal stiffener plates or gussets required!
+          </div>
+
+          <div class="prop-list" style="margin-top:10px;">
+            <div class="prop-row"><span>Fillet Weld Spec</span><strong class="mono-val text-sky" id="s6-prop-weld">3/16" E70XX</strong></div>
+            <div class="prop-row"><span>Weld Unit Cap</span><strong class="mono-val" id="s6-prop-wcap">2.78 kip/in (ASD)</strong></div>
+            <div class="prop-row"><span>Effective Weld Len</span><strong class="mono-val text-amber" id="s6-prop-wlen">10.0 in (Perimeter)</strong></div>
+            <div class="prop-row"><span>HSS Width Ratio (&beta;)</span><strong class="mono-val text-emerald" id="s6-prop-beta">0.625 (2.5" / 4.0")</strong></div>
+            <div class="prop-row"><span>Cap Plate</span><strong class="mono-val" id="s6-prop-cap">3/4" A36 Stiffened</strong></div>
           </div>
         </div>
 
