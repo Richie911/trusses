@@ -276,6 +276,7 @@
     #wind-sub-flow { grid-template-rows: 1fr; }
     #wind-sub-uplift { grid-template-rows: 1.15fr 0.85fr; padding: 12px 12px 64px 12px; gap: 10px; }
     #wind-sub-anchor { grid-template-rows: 1fr; padding: 12px 12px 64px 12px; }
+    #wind-sub-snow { grid-template-rows: 1fr; padding: 12px 12px 64px 12px; }
 
     .floating-dock {
       position: absolute;
@@ -506,6 +507,14 @@
             <label class="toggle-row"><span>Purlin Uplift Bowing</span><input type="checkbox" id="tog-bowing" checked><span class="switch"></span></label>
             <label class="toggle-row"><span>Install Anti-Sag Straps</span><input type="checkbox" id="tog-straps"><span class="switch"></span></label>
           </div>
+
+          <div class="section">
+            <div class="section-title"><span>ASCE 7 Snow &amp; Drift Simulator</span></div>
+            <div class="ctrl-group">
+              <div class="ctrl-label"><label for="slider-snow-pg">Ground Snow Load (p<sub>g</sub>)</label><span class="mono text-sky" id="val-anim-pg">40 psf</span></div>
+              <input type="range" id="slider-snow-pg" min="15" max="90" step="5" value="40">
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -586,6 +595,17 @@
             </div>
           </div>
 
+          <!-- Sub-Animation D: Monitor Roof-Step Snowfall & ASCE 7 Drift Sag -->
+          <div id="wind-sub-snow" class="wind-sub-pane">
+            <div class="card-pane">
+              <div class="card-pane-head">
+                <span>ASCE 7 Ch. 7 Snowfall, Monitor Roof-Step Drift Buildup &amp; Lean-To Rafter Sag</span>
+                <span class="mono text-sky" id="badge-snow">p_f = 28 psf &bull; Step Drift = 96 psf</span>
+              </div>
+              <canvas id="canvas-snow" class="full-canvas"></canvas>
+            </div>
+          </div>
+
           <!-- FLOATING BOTTOM ANIMATION PICKER -->
           <div class="floating-dock" id="wind-floating-dock">
             <div class="dock-popover" id="wind-dock-menu">
@@ -610,9 +630,16 @@
                   <span class="dock-item-sub">Column base plate uplift &amp; J-hook stress rings</span>
                 </span>
               </button>
+              <button type="button" class="dock-item" data-wsub="snow">
+                <span class="dot dot-emerald"></span>
+                <span>
+                  <span class="dock-item-title">Snowfall &amp; Roof-Step Drift</span>
+                  <span class="dock-item-sub">ASCE 7 Monitor lean-to drift mound &amp; rafter sag</span>
+                </span>
+              </button>
             </div>
             <button type="button" class="dock-trigger" id="wind-dock-btn">
-              <span class="dock-badge">3 VIEWS</span>
+              <span class="dock-badge">4 VIEWS</span>
               <span id="wind-dock-label">3D Wind Flow &amp; Sway</span>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="18 15 12 9 6 15"></polyline></svg>
             </button>
@@ -1299,6 +1326,117 @@
     }
 
     // =========================================================================
+    // SUB-ANIMATION D: MONITOR ROOF-STEP SNOWFALL & DRIFT SAG (ASCE 7 CH. 7)
+    // =========================================================================
+    const snowFlakes = Array.from({ length: 180 }, () => ({
+      x: Math.random(), y: Math.random(), r: 1.2 + Math.random() * 2.2, v: 0.14 + Math.random() * 0.22
+    }));
+
+    function drawSnowDrift(t) {
+      const p = prep2D('canvas-snow'); if (!p) return;
+      const { ctx, w, h } = p;
+      const pg = state.snowPg || 40;
+      const pf = 0.7 * pg; // ASCE 7 flat roof snow (psf)
+      const hd = Math.max(0.5, 0.43 * Math.pow(90, 1 / 3) * Math.pow(pg + 10, 0.25) - 1.5); // drift height ft
+      const pd = Math.min(95, hd * 18); // drift surcharge psf
+      const totalDrift = pf + pd;
+      const critical = totalDrift > 85;
+
+      // Night storm sky gradient
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#071122'); bg.addColorStop(1, '#0d1a2e');
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+      // Monitor Warehouse Cross-Section (20' Left Lean + 90' Center Hall + 20' Right Lean = 130' wide)
+      const scale = Math.min((w - 90) / 130, (h - 140) / 36);
+      const totalW = 130 * scale;
+      const ox = (w - totalW) / 2;
+      const floorY = h - 56;
+      const x0 = ox, x1 = ox + 20 * scale, x2 = ox + 110 * scale, x3 = ox + 130 * scale;
+      const xMid = (x1 + x2) / 2;
+
+      const yMainEave = floorY - 20 * scale;
+      const yMainRidge = floorY - 27.5 * scale;
+      const yLeanHigh = floorY - 15.5 * scale;
+      const yLeanLow = floorY - 12.5 * scale;
+
+      // Ground slab
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(ox - 24, floorY, totalW + 48, 12);
+      ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(ox - 24, floorY); ctx.lineTo(ox + totalW + 24, floorY); ctx.stroke();
+
+      // Main Steel Columns & Lean-To Columns
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 4;
+      [[x0, yLeanLow], [x1, yMainEave], [x2, yMainEave], [x3, yLeanLow]].forEach(([cx, cy]) => {
+        ctx.beginPath(); ctx.moveTo(cx, floorY); ctx.lineTo(cx, cy); ctx.stroke();
+      });
+
+      // Main Hall Pitched Truss
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x1, yMainEave); ctx.lineTo(xMid, yMainRidge); ctx.lineTo(x2, yMainEave);
+      ctx.moveTo(x1, yMainEave + 14); ctx.lineTo(x2, yMainEave + 14);
+      ctx.stroke();
+
+      // Left Lean-To Rafter (Windward — minimal drift)
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x0, yLeanLow); ctx.lineTo(x1, yLeanHigh); ctx.stroke();
+
+      // Right Lean-To Rafter (Leeward — HEAVY SNOW DRIFT SAG!)
+      const driftCycle = 0.65 + 0.35 * Math.sin(t * 1.4);
+      const sagPx = Math.min(28, (totalDrift / 95) * 20 * driftCycle);
+      ctx.strokeStyle = critical ? '#ef4444' : '#f59e0b'; ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x2, yLeanHigh);
+      ctx.quadraticCurveTo((x2 + x3) / 2, (yLeanHigh + yLeanLow) / 2 + sagPx, x3, yLeanLow);
+      ctx.stroke();
+
+      // Balanced Snow Blanket on Left Lean-To & Upper Main Roof
+      const snowBasePx = Math.max(5, (pf / 60) * 16);
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(x1, yMainEave); ctx.lineTo(xMid, yMainRidge); ctx.lineTo(x2, yMainEave);
+      ctx.lineTo(x2, yMainEave - snowBasePx * 0.7); ctx.lineTo(xMid, yMainRidge - snowBasePx); ctx.lineTo(x1, yMainEave - snowBasePx);
+      ctx.closePath(); ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(x0, yLeanLow); ctx.lineTo(x1, yLeanHigh);
+      ctx.lineTo(x1, yLeanHigh - snowBasePx); ctx.lineTo(x0, yLeanLow - snowBasePx);
+      ctx.closePath(); ctx.fill();
+
+      // GIANT TRIANGULAR ASCE 7 ROOF-STEP DRIFT MOUND ON LEEWARD RIGHT LEAN-TO!
+      const driftPx = Math.min(yLeanHigh - yMainEave + 4, (hd * scale * 1.35) * driftCycle);
+      ctx.fillStyle = critical ? 'rgba(254, 202, 202, 0.88)' : 'rgba(224, 242, 254, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(x2, yLeanHigh);
+      ctx.quadraticCurveTo((x2 + x3) / 2, (yLeanHigh + yLeanLow) / 2 + sagPx, x3, yLeanLow);
+      ctx.lineTo(x3, yLeanLow - snowBasePx);
+      ctx.lineTo(x2, yLeanHigh - snowBasePx - driftPx);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = critical ? '#ef4444' : '#38bdf8'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      // Animated Wind-Blown Snowflakes
+      const windPush = 0.08 + (state.windSpeed / 140) * 0.35;
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
+      snowFlakes.forEach(sf => {
+        const fx = ((sf.x + t * windPush * sf.v * 2.2) % 1) * w;
+        const fy = ((sf.y + t * sf.v * 0.75) % 1) * (h - 40);
+        ctx.beginPath(); ctx.arc(fx, fy, sf.r, 0, Math.PI * 2); ctx.fill();
+      });
+
+      // Engineering Callouts
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#7dd3fc'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`UPPER 90' MONITOR ROOF — Balanced Snow p_f = ${pf.toFixed(0)} psf`, xMid, yMainRidge - 28);
+      ctx.fillStyle = critical ? '#fca5a5' : '#fbbf24';
+      ctx.fillText(`ASCE 7 §7.7 STEP DRIFT: ${totalDrift.toFixed(0)} psf (${(totalDrift / pf).toFixed(1)}× Base!)`, x2 + 12 * scale, yLeanHigh - driftPx - 20);
+      ctx.fillStyle = '#94a3b8'; ctx.font = '500 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(`Left Lean-To (20')`, (x0 + x1) / 2, floorY + 24);
+      ctx.fillText(`Center Clear-Span Hall (90')`, xMid, floorY + 24);
+      ctx.fillText(`Right Lean-To (20') — Drift Zone`, (x2 + x3) / 2, floorY + 24);
+    }
+
+    // =========================================================================
     // MAIN LOOP & UI SYNC
     // =========================================================================
     let lastT = performance.now(), elapsed = 0;
@@ -1320,6 +1458,8 @@
           drawZones(elapsed);
         } else if (state.windSub === 'anchor') {
           drawAnchor(elapsed);
+        } else if (state.windSub === 'snow') {
+          drawSnowDrift(elapsed);
         }
       }
     }
@@ -1375,7 +1515,8 @@
       const names = {
         flow: '3D Wind Flow & Sway',
         uplift: 'Uplift & Flange Buckling',
-        anchor: 'Foundation Anchor Tension'
+        anchor: 'Foundation Anchor Tension',
+        snow: 'Snowfall & Roof-Step Drift'
       };
       document.getElementById('wind-dock-label').textContent = names[sub];
       document.getElementById('wind-dock-menu').classList.remove('open');
@@ -1498,6 +1639,15 @@
       document.getElementById('tog-sway').addEventListener('change', e => { state.sway = e.target.checked; });
       document.getElementById('tog-bowing').addEventListener('change', e => { state.bowing = e.target.checked; });
       document.getElementById('tog-straps').addEventListener('change', e => { state.straps = e.target.checked; syncUI(); });
+      state.snowPg = 40;
+      document.getElementById('slider-snow-pg').addEventListener('input', e => {
+        state.snowPg = +e.target.value;
+        document.getElementById('val-anim-pg').textContent = `${state.snowPg} psf`;
+        const pf = 0.7 * state.snowPg;
+        const hd = Math.max(0.5, 0.43 * Math.pow(90, 1 / 3) * Math.pow(state.snowPg + 10, 0.25) - 1.5);
+        const tot = pf + Math.min(95, hd * 18);
+        document.getElementById('badge-snow').textContent = `p_f = ${pf.toFixed(0)} psf • Step Drift = ${tot.toFixed(0)} psf`;
+      });
 
       window.addEventListener('resize', handleResize);
       initPurlin3D();

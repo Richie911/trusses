@@ -13,7 +13,15 @@ const state = {
   purlinDepth: 9.5,   // inches (8, 9.5, 10, 12)
   purlinSpacing: 5,   // ft on-center across span
   selectedFrame: 2,   // 1-indexed frame
-  loadCase: 'gravity',// 'gravity' | 'uplift'
+  loadCase: 'gravity',// 'gravity' | 'uplift' | 'snow' | 'drift'
+  // StructLab v2: Multi-Truss, Monitor Lean-Tos, Snow & Per-Frame Overrides
+  trussType: 'pratt', // 'pratt' | 'howe' | 'warren' | 'scissor' | 'monoslope'
+  leanLeft: false,
+  leanRight: false,
+  leanWidth: 20,      // ft (15, 20, 25)
+  leanEaveH: 13,      // ft
+  snowPg: 35,         // psf ground snow load (ASCE 7 Ch. 7)
+  frameRtuLoads: {},  // { [frameNum]: kips } per-frame mid-span point load
   // Stage 3: Secondary Framing (Purlins & Girts)
   s3Mode: 'purlin',      // 'purlin' | 'girt'
   s3Cont: 'continuous',  // 'continuous' | 'simple'
@@ -130,13 +138,17 @@ function getMetrics() {
   const frameCount = state.bays + 1;
   const interiorCount = Math.max(0, frameCount - 2);
   const halfSpan = state.span / 2;
-  const roofRise = (halfSpan * state.pitch) / 12;
+  const roofRise = state.trussType === 'monoslope'
+    ? (state.span * state.pitch) / 12
+    : (halfSpan * state.pitch) / 12;
   const eaveDepth = Math.max(2.0, +(state.span / 24).toFixed(1));
   const peakDepth = +(eaveDepth + roofRise).toFixed(2);
   const panels = Math.max(6, Math.round(state.span / state.purlinSpacing / 2) * 2);
   const purlinLines = panels + 1;
-  const area = state.span * length;
-  return { length, frameCount, interiorCount, halfSpan, roofRise, eaveDepth, peakDepth, panels, purlinLines, area };
+  const leanSpanTotal = (state.leanLeft ? state.leanWidth : 0) + (state.leanRight ? state.leanWidth : 0);
+  const totalSpan = state.span + leanSpanTotal;
+  const area = totalSpan * length;
+  return { length, frameCount, interiorCount, halfSpan, roofRise, eaveDepth, peakDepth, panels, purlinLines, leanSpanTotal, totalSpan, area };
 }
 
 // AISC 360-16 Hollow Structural Section (HSS) Catalogs (ASTM A500 Gr C, Fy = 50 ksi)
@@ -155,58 +167,268 @@ const HSS_WEB = {
   '3x3x1/8':      { name: 'HSS 3×3×1/8',      Ag: 1.34, cap: 26.5 }
 };
 
+// ============================================================
+// TRUE 2D DIRECT STIFFNESS MATRIX (DSM) TRUSS FEA SOLVER
+// Supports: Pratt, Howe, Warren, Scissor, Mono-Slope
+// ============================================================
+function solveLinearSystem(A, b) {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let maxRow = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(M[r][col]) > Math.abs(M[maxRow][col])) maxRow = r;
+    }
+    [M[col], M[maxRow]] = [M[maxRow], M[col]];
+    const piv = M[col][col];
+    if (Math.abs(piv) < 1e-12) continue;
+    for (let r = col + 1; r < n; r++) {
+      const f = M[r][col] / piv;
+      for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = M[i][n];
+    for (let j = i + 1; j < n; j++) sum -= M[i][j] * x[j];
+    x[i] = Math.abs(M[i][i]) > 1e-12 ? sum / M[i][i] : 0;
+  }
+  return x;
+}
+
+function getTrussNodeY(i, panels, m, type) {
+  const frac = i / panels; // 0..1 across span
+  const distFromCenter = Math.abs(frac - 0.5) * 2; // 0 at center, 1 at ends
+  let topY, botY;
+  if (type === 'monoslope') {
+    topY = m.eaveDepth + (1 - frac) * m.roofRise;
+    botY = 0;
+  } else if (type === 'scissor') {
+    topY = m.eaveDepth + (1 - distFromCenter) * (m.roofRise * 1.45);
+    botY = (1 - distFromCenter) * (m.roofRise * 0.72);
+  } else {
+    topY = m.eaveDepth + (1 - distFromCenter) * m.roofRise;
+    botY = 0;
+  }
+  return { topY, botY };
+}
+
+function solveTrussFEA(m, topSec, botSec, webSec, trib, nodeLoadsY, rtuMidKips) {
+  const P = m.panels;
+  const halfP = P / 2;
+  const L = state.span;
+  const dx = L / P;
+  const type = state.trussType;
+
+  // Build nodes: 0..P = Bottom Chord, (P+1)..(2P+1) = Top Chord
+  const nodes = [];
+  for (let i = 0; i <= P; i++) {
+    const { botY } = getTrussNodeY(i, P, m, type);
+    nodes.push({ x: i * dx, y: botY, isTop: false, idx: i });
+  }
+  for (let i = 0; i <= P; i++) {
+    const { topY } = getTrussNodeY(i, P, m, type);
+    nodes.push({ x: i * dx, y: topY, isTop: true, idx: i });
+  }
+  const botIdx = i => i;
+  const topIdx = i => P + 1 + i;
+
+  // Build members based on selected Truss Topology
+  const members = [];
+  const addMem = (id, kind, name, n1, n2, A) => members.push({ id, kind, name, n1, n2, A });
+
+  for (let i = 0; i < P; i++) {
+    addMem(`tc-${i}`, 'Top Chord', `Top Chord Panel ${i + 1}`, topIdx(i), topIdx(i + 1), topSec.Ag);
+    addMem(`bc-${i}`, 'Bottom Chord', `Bottom Chord Panel ${i + 1}`, botIdx(i), botIdx(i + 1), botSec.Ag);
+  }
+  // End verticals (at supports 0 and P)
+  addMem('vt-0', 'Web Vertical', 'End Post Left', botIdx(0), topIdx(0), webSec.Ag);
+  addMem(`vt-${P}`, 'Web Vertical', 'End Post Right', botIdx(P), topIdx(P), webSec.Ag);
+
+  if (type === 'warren') {
+    // True Warren / Open-Web Joist: alternating diagonals, no interior verticals (except center if needed for stability)
+    for (let i = 0; i < P; i++) {
+      if (i % 2 === 0) addMem(`dg-${i}`, 'Web Diagonal', `Warren Diagonal ${i + 1}`, botIdx(i), topIdx(i + 1), webSec.Ag);
+      else addMem(`dg-${i}`, 'Web Diagonal', `Warren Diagonal ${i + 1}`, topIdx(i), botIdx(i + 1), webSec.Ag);
+    }
+    // Add light verticals at every even interior node only to prevent mechanism at unloaded top nodes
+    for (let i = 1; i < P; i++) {
+      addMem(`vt-${i}`, 'Web Vertical', `Warren Stabilizer ${i}`, botIdx(i), topIdx(i), webSec.Ag * 0.65);
+    }
+  } else {
+    // Pratt, Howe, Scissor, Mono-Slope
+    for (let i = 1; i < P; i++) {
+      addMem(`vt-${i}`, 'Web Vertical', `Web Vertical ${i}`, botIdx(i), topIdx(i), webSec.Ag);
+    }
+    for (let i = 0; i < P; i++) {
+      const isLeft = i < halfP;
+      let bToT;
+      if (type === 'howe') {
+        // Howe: diagonals slope UP toward center (/ / | \ \) -> compression under gravity, tension under uplift!
+        bToT = !isLeft;
+      } else if (type === 'monoslope') {
+        // Mono-slope Pratt: diagonals slope down from high left to low right
+        bToT = false;
+      } else {
+        // Pratt & Scissor: diagonals slope DOWN toward center (\ \ | / /) -> tension under gravity!
+        bToT = isLeft;
+      }
+      if (bToT) addMem(`dg-${i}`, 'Web Diagonal', `Web Diagonal ${i + 1}`, botIdx(i), topIdx(i + 1), webSec.Ag);
+      else addMem(`dg-${i}`, 'Web Diagonal', `Web Diagonal ${i + 1}`, topIdx(i), botIdx(i + 1), webSec.Ag);
+    }
+  }
+
+  // Assemble Global Stiffness Matrix K (2*N x 2*N)
+  const E = 29000; // ksi
+  const nDof = nodes.length * 2;
+  const K = Array.from({ length: nDof }, () => new Array(nDof).fill(0));
+  const F = new Array(nDof).fill(0);
+
+  members.forEach(mem => {
+    const p1 = nodes[mem.n1], p2 = nodes[mem.n2];
+    const dX = p2.x - p1.x, dY = p2.y - p1.y;
+    const len = Math.hypot(dX, dY);
+    mem.lenFt = len;
+    const c = dX / len, s = dY / len;
+    const kVal = (E * mem.A) / (len * 12); // kips/in
+    const ke = [
+      [ c*c,  c*s, -c*c, -c*s],
+      [ c*s,  s*s, -c*s, -s*s],
+      [-c*c, -c*s,  c*c,  c*s],
+      [-c*s, -s*s,  c*s,  s*s]
+    ];
+    const dofs = [mem.n1 * 2, mem.n1 * 2 + 1, mem.n2 * 2, mem.n2 * 2 + 1];
+    for (let r = 0; r < 4; r++) {
+      for (let col = 0; col < 4; col++) {
+        K[dofs[r]][dofs[col]] += kVal * ke[r][col];
+      }
+    }
+  });
+
+  // Apply nodal vertical loads on top chord nodes (negative Y = downward gravity)
+  for (let i = 0; i <= P; i++) {
+    const tNode = topIdx(i);
+    F[tNode * 2 + 1] += -nodeLoadsY[i];
+  }
+  // Apply optional per-frame localized point load (HVAC RTU / Hoist) at mid-span top node
+  if (rtuMidKips > 0) {
+    F[topIdx(halfP) * 2 + 1] += -rtuMidKips;
+  }
+
+  // Boundary conditions: Pin at left bottom (0: ux=0, uy=0), Roller at right bottom (P: uy=0)
+  const fixedDofs = new Set([botIdx(0) * 2, botIdx(0) * 2 + 1, botIdx(P) * 2 + 1]);
+  const freeDofs = [];
+  for (let d = 0; d < nDof; d++) if (!fixedDofs.has(d)) freeDofs.push(d);
+
+  const Kr = freeDofs.map(r => freeDofs.map(c => K[r][c]));
+  const Fr = freeDofs.map(r => F[r]);
+  const ur = solveLinearSystem(Kr, Fr);
+
+  const u = new Array(nDof).fill(0);
+  freeDofs.forEach((d, idx) => { u[d] = ur[idx]; });
+
+  // Recover exact axial forces (+ = Tension, - = Compression)
+  members.forEach(mem => {
+    const p1 = nodes[mem.n1], p2 = nodes[mem.n2];
+    const dX = p2.x - p1.x, dY = p2.y - p1.y;
+    const len = mem.lenFt;
+    const c = dX / len, s = dY / len;
+    const kVal = (E * mem.A) / (len * 12);
+    const du = (u[mem.n2 * 2] - u[mem.n1 * 2]) * c + (u[mem.n2 * 2 + 1] - u[mem.n1 * 2 + 1]) * s;
+    mem.force = kVal * du; // kips (+ Tension, - Compression)
+  });
+
+  // Support reactions (vertical)
+  let rLeft = 0, rRight = 0;
+  for (let j = 0; j < nDof; j++) {
+    rLeft += K[botIdx(0) * 2 + 1][j] * u[j];
+    rRight += K[botIdx(P) * 2 + 1][j] * u[j];
+  }
+  rLeft -= F[botIdx(0) * 2 + 1];
+  rRight -= F[botIdx(P) * 2 + 1];
+
+  return { nodes, members, rLeft, rRight };
+}
+
 function computeStage4() {
   const m = getMetrics();
   const topSec = HSS_TOP[state.s4Top] || HSS_TOP['4x4x1/4'];
   const botSec = HSS_BOT[state.s4Bot] || HSS_BOT['4x4x3/16'];
   const webSec = HSS_WEB[state.s4Web] || HSS_WEB['2.5x2.5x3/16'];
 
-  const isGravity = state.loadCase === 'gravity';
+  const isUplift = state.loadCase === 'uplift';
+  const isGravity = !isUplift;
   const L = state.span;
-  const trib = state.baySpacing; // Interior frame tributary width
-  const pitchRad = Math.atan(state.pitch / 12);
+  const fIdx = Math.min(state.selectedFrame, m.frameCount);
+  const isEndwall = (fIdx === 1 || fIdx === m.frameCount);
+  const trib = isEndwall ? state.baySpacing / 2 : state.baySpacing;
+  const rtuKips = state.frameRtuLoads[fIdx] || 0;
 
-  // Gravity: 9.0 Dead + 12.0 Reduced Live = 21.0 psf -> 525 plf (0.525 klf) @ 25' bay
-  // Uplift: net -8.4 psf -> -210 plf (-0.210 klf) @ 25' bay (-12.6 kips total on 60' truss)
-  const psf = isGravity ? 21.0 : -8.4;
-  const wKlf = (psf * trib) / 1000;
-  const totalLoadKips = wKlf * L;
-  const reactionKips = totalLoadKips / 2;
-  const panelLoadKips = wKlf * (L / m.panels);
+  // Compute ASCE 7 Roof Design Pressures (psf)
+  const pfSnow = 0.7 * state.snowPg; // ASCE 7 Eq. 7.3-1 (Ce=1, Ct=1, Is=1)
+  const driftPeakPsf = pfSnow + Math.min(65, 0.43 * Math.pow(L, 1 / 3) * Math.pow(state.snowPg + 10, 0.25) * 18);
 
-  // Method of Sections max moment & chord forces
-  const mMax = (Math.abs(wKlf) * L * L) / 8; // kip-ft
-  const botForceMag = mMax / m.peakDepth;
-  const topForceMag = botForceMag / Math.cos(pitchRad);
+  let psf = 21.0; // Gravity: 9.0 D + 12.0 Lr
+  if (state.loadCase === 'uplift') psf = -8.4;
+  else if (state.loadCase === 'snow') psf = 9.0 + pfSnow;
+  else if (state.loadCase === 'drift') psf = 9.0 + (pfSnow + driftPeakPsf) / 2;
 
-  // Signed forces (- = Compression, + = Tension)
-  const topForce = isGravity ? -topForceMag : +topForceMag;
-  const botForce = isGravity ? +botForceMag : -botForceMag;
-
-  // End diagonal shear force
   const panelLen = L / m.panels;
-  const diagAngle = Math.atan2(m.eaveDepth + (m.roofRise / (m.panels / 2)), panelLen);
-  const endDiagMag = Math.abs(reactionKips) / Math.sin(diagAngle);
-  const endDiagForce = isGravity ? +endDiagMag : -endDiagMag;
+  const nodeLoadsY = [];
+  for (let i = 0; i <= m.panels; i++) {
+    const endFactor = (i === 0 || i === m.panels) ? 0.5 : 1.0;
+    let localPsf = psf;
+    if (state.loadCase === 'drift') {
+      // Windward left half = balanced snow; Leeward right half = triangular ASCE 7 drift surcharge!
+      const frac = i / m.panels;
+      const surcharge = frac >= 0.5 ? (driftPeakPsf - pfSnow) * ((frac - 0.5) * 2) : 0;
+      localPsf = 9.0 + pfSnow + surcharge;
+    }
+    nodeLoadsY.push((localPsf * trib * panelLen * endFactor) / 1000); // kips
+  }
+
+  // Run True 2D Direct Stiffness FEA Solver
+  const fea = solveTrussFEA(m, topSec, botSec, webSec, trib, nodeLoadsY, rtuKips);
+
+  const wKlf = (psf * trib) / 1000;
+  const totalLoadKips = nodeLoadsY.reduce((a, b) => a + b, 0) + rtuKips;
+  const reactionKips = Math.max(Math.abs(fea.rLeft), Math.abs(fea.rRight)) * (isUplift ? -1 : 1);
+  const panelLoadKips = nodeLoadsY[Math.floor(m.panels / 2)];
+
+  // Extract governing peak forces from exact FEA solution
+  const topMems = fea.members.filter(x => x.kind === 'Top Chord');
+  const botMems = fea.members.filter(x => x.kind === 'Bottom Chord');
+  const diagMems = fea.members.filter(x => x.kind === 'Web Diagonal');
+
+  const peakTop = topMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, topMems[0]);
+  const peakBot = botMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, botMems[0]);
+  const peakDiag = diagMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, diagMems[0]);
+
+  const topForce = peakTop.force;
+  const botForce = peakBot.force;
+  const topForceMag = Math.abs(topForce);
+  const botForceMag = Math.abs(botForce);
+  const endDiagForce = peakDiag.force;
+  const endDiagMag = Math.abs(endDiagForce);
+  const mMax = (Math.abs(wKlf) * L * L) / 8 + (rtuKips * L) / 4;
 
   // Top chord slenderness & capacity (braced by purlins every panelLen)
   const topUnbracedIn = panelLen * 12;
   const topKLr = topUnbracedIn / topSec.r;
-  const topCap = isGravity ? topSec.cap : (0.60 * 50 * topSec.Ag);
+  const topCap = topForce < 0 ? topSec.cap : (0.60 * 50 * topSec.Ag);
   const topUtil = topForceMag / topCap;
 
-  // Bottom chord capacity (Tension under Gravity; Buckling under Wind Uplift!)
+  // Bottom chord capacity (Tension under Gravity/Snow; Buckling under Wind Uplift!)
   const botUnbracedFt = state.s4Braced ? 15.0 : L;
   const botKLr = (botUnbracedFt * 12) / botSec.r;
-  // AISC E3 Euler critical buckling stress (ASD Omega = 1.67)
   const Fe = (Math.PI * Math.PI * 29000) / (botKLr * botKLr);
   const Fcr = botKLr <= 4.71 * Math.sqrt(29000 / 50)
     ? Math.pow(0.658, 50 / Fe) * 50
     : 0.877 * Fe;
   const botCompCap = (Fcr / 1.67) * botSec.Ag;
-  const botCap = isGravity ? botSec.tensCap : botCompCap;
+  const botCap = botForce < 0 ? botCompCap : botSec.tensCap;
   const botUtil = botForceMag / Math.max(0.1, botCap);
-  const upliftBucklingFail = !isGravity && (botKLr > 200 || botUtil > 1.0);
+  const upliftBucklingFail = botForce < 0 && (botKLr > 200 || botUtil > 1.0);
 
   // Web diagonal utilization
   const webUtil = endDiagMag / webSec.cap;
@@ -214,13 +436,14 @@ function computeStage4() {
   const overallPass = topUtil <= 1.0 && botUtil <= 1.0 && webUtil <= 1.0 && !upliftBucklingFail;
 
   return {
-    topSec, botSec, webSec, isGravity, L, trib, psf, wKlf,
+    topSec, botSec, webSec, isGravity, isUplift, L, trib, isEndwall, fIdx, rtuKips,
+    psf, pfSnow, driftPeakPsf, wKlf,
     totalLoadKips, reactionKips, panelLoadKips, mMax,
     topForce, botForce, topForceMag, botForceMag,
     endDiagForce, endDiagMag,
     topKLr, topCap, topUtil,
     botUnbracedFt, botKLr, botCompCap, botCap, botUtil, upliftBucklingFail,
-    webUtil, overallPass
+    webUtil, overallPass, fea, nodeLoadsY
   };
 }
 
@@ -435,17 +658,28 @@ function rebuild3DModel() {
     depthWrite: false
   });
 
-  // 1. Concrete Slab & Footing Piers
+  // 1. Concrete Slab & Footing Piers (expanded for Left / Right Lean-To wings!)
+  const leanL = state.leanLeft ? state.leanWidth : 0;
+  const leanR = state.leanRight ? state.leanWidth : 0;
+  const zMin = -halfS - leanL;
+  const zMax = halfS + leanR;
+  const zCenter = (zMin + zMax) / 2;
+  const totalSlabW = (zMax - zMin) + 4;
   if (state.layers.slab) {
-    const slabGeo = new THREE.BoxGeometry(m.length + 4, 0.6, state.span + 4);
+    const slabGeo = new THREE.BoxGeometry(m.length + 4, 0.6, totalSlabW);
     const slab = new THREE.Mesh(slabGeo, matSlab);
-    slab.position.set(0, -0.3, 0);
+    slab.position.set(0, -0.3, zCenter);
     slab.receiveShadow = true;
     buildingGroup.add(slab);
   }
 
-  // 2. Primary Frames (Columns + Pitched Pratt Trusses)
+  // 2. Primary Frames (Multi-Truss Topologies + Optional Monitor Lean-To Wings)
   const frameXPositions = [];
+  const dz = state.span / m.panels;
+  const halfP = m.panels / 2;
+  const tType = state.trussType;
+  const leanHighY = Math.min(H - 1.5, state.leanEaveH + (state.leanWidth * 3) / 12);
+
   for (let f = 0; f < m.frameCount; f++) {
     const x = -halfL + f * state.baySpacing;
     frameXPositions.push(x);
@@ -456,9 +690,12 @@ function rebuild3DModel() {
     const isSel = (f + 1 === state.selectedFrame);
     const mat = isSel ? matSelected : (isEnd ? matEndwall : matInterior);
 
-    // Footing piers
+    // Footing piers (Main + Lean-To outer columns)
     if (state.layers.slab) {
-      [-halfS, halfS].forEach(z => {
+      const pierZs = [-halfS, halfS];
+      if (state.leanLeft) pierZs.push(-halfS - leanL);
+      if (state.leanRight) pierZs.push(halfS + leanR);
+      pierZs.forEach(z => {
         const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.0, 2.2), matPier);
         pier.position.set(x, 0.2, z);
         pier.receiveShadow = true;
@@ -466,42 +703,67 @@ function rebuild3DModel() {
       });
     }
 
-    // Left & Right Steel Columns
-    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, -halfS), new THREE.Vector3(x, H + m.eaveDepth, -halfS), 0.9, mat);
-    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, halfS), new THREE.Vector3(x, H + m.eaveDepth, halfS), 0.9, mat);
+    // Left & Right Main Steel Columns
+    const leftTopH = H + getTrussNodeY(0, m.panels, m, tType).topY;
+    const rightTopH = H + getTrussNodeY(m.panels, m.panels, m, tType).topY;
+    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, -halfS), new THREE.Vector3(x, leftTopH, -halfS), 0.9, mat);
+    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, halfS), new THREE.Vector3(x, rightTopH, halfS), 0.9, mat);
 
-    // Bottom Chord (Flat at clearHeight)
-    addBeam3D(buildingGroup, new THREE.Vector3(x, H, -halfS), new THREE.Vector3(x, H, halfS), 0.55, mat);
+    // Truss Chords & Webs driven by getTrussNodeY() for all 5 truss types
+    for (let i = 0; i < m.panels; i++) {
+      const z1 = -halfS + i * dz, z2 = z1 + dz;
+      const n1 = getTrussNodeY(i, m.panels, m, tType);
+      const n2 = getTrussNodeY(i + 1, m.panels, m, tType);
 
-    // Top Chord (Sloped to Ridge)
-    const pLeftEave = new THREE.Vector3(x, H + m.eaveDepth, -halfS);
-    const pRidge = new THREE.Vector3(x, H + m.peakDepth, 0);
-    const pRightEave = new THREE.Vector3(x, H + m.eaveDepth, halfS);
-    addBeam3D(buildingGroup, pLeftEave, pRidge, 0.55, mat);
-    addBeam3D(buildingGroup, pRidge, pRightEave, 0.55, mat);
+      // Top & Bottom Chord segments
+      addBeam3D(buildingGroup, new THREE.Vector3(x, H + n1.topY, z1), new THREE.Vector3(x, H + n2.topY, z2), 0.52, mat);
+      addBeam3D(buildingGroup, new THREE.Vector3(x, H + n1.botY, z1), new THREE.Vector3(x, H + n2.botY, z2), 0.52, mat);
 
-    // Truss Webs (Verticals + Diagonals)
-    const dz = state.span / m.panels;
-    for (let i = 0; i <= m.panels; i++) {
-      const z = -halfS + i * dz;
-      const distFromCenter = Math.abs(z);
-      const topY = H + m.peakDepth - (distFromCenter / halfS) * m.roofRise;
-
-      // Vertical web
-      if (i > 0 && i < m.panels) {
-        addBeam3D(buildingGroup, new THREE.Vector3(x, H, z), new THREE.Vector3(x, topY, z), 0.28, mat);
+      // Interior Vertical Webs (omitted on pure Warren visual for clean open-web look)
+      if (i > 0 && tType !== 'warren') {
+        addBeam3D(buildingGroup, new THREE.Vector3(x, H + n1.botY, z1), new THREE.Vector3(x, H + n1.topY, z1), 0.26, mat);
       }
 
-      // Diagonal web
-      if (i < m.panels) {
-        const nextZ = z + dz;
-        const nextTopY = H + m.peakDepth - (Math.abs(nextZ) / halfS) * m.roofRise;
-        if (i < m.panels / 2) {
-          addBeam3D(buildingGroup, new THREE.Vector3(x, H, z), new THREE.Vector3(x, nextTopY, nextZ), 0.28, mat);
-        } else {
-          addBeam3D(buildingGroup, new THREE.Vector3(x, topY, z), new THREE.Vector3(x, H, nextZ), 0.28, mat);
-        }
-      }
+      // Diagonal Webs
+      let bToT;
+      if (tType === 'warren') bToT = (i % 2 === 0);
+      else if (tType === 'howe') bToT = !(i < halfP);
+      else if (tType === 'monoslope') bToT = false;
+      else bToT = (i < halfP); // pratt & scissor
+
+      if (bToT) addBeam3D(buildingGroup, new THREE.Vector3(x, H + n1.botY, z1), new THREE.Vector3(x, H + n2.topY, z2), 0.28, mat);
+      else addBeam3D(buildingGroup, new THREE.Vector3(x, H + n1.topY, z1), new THREE.Vector3(x, H + n2.botY, z2), 0.28, mat);
+    }
+
+    // Optional Left & Right Monitor Lean-To Wings (General Steel Monitor Architecture!)
+    if (state.leanLeft) {
+      const zOut = -halfS - leanL;
+      addBeam3D(buildingGroup, new THREE.Vector3(x, 0, zOut), new THREE.Vector3(x, state.leanEaveH, zOut), 0.72, mat);
+      addBeam3D(buildingGroup, new THREE.Vector3(x, state.leanEaveH, zOut), new THREE.Vector3(x, leanHighY, -halfS), 0.55, mat);
+    }
+    if (state.leanRight) {
+      const zOut = halfS + leanR;
+      addBeam3D(buildingGroup, new THREE.Vector3(x, 0, zOut), new THREE.Vector3(x, state.leanEaveH, zOut), 0.72, mat);
+      addBeam3D(buildingGroup, new THREE.Vector3(x, state.leanEaveH, zOut), new THREE.Vector3(x, leanHighY, halfS), 0.55, mat);
+    }
+  }
+
+  // Lean-To Roof Sheeting & Purlins
+  if (state.layers.roof || state.layers.purlins) {
+    const leanSlopeLen = Math.hypot(state.leanWidth, leanHighY - state.leanEaveH) + 0.8;
+    const leanSlopeAng = Math.atan2(leanHighY - state.leanEaveH, state.leanWidth);
+    const leanMidY = (state.leanEaveH + leanHighY) / 2 + 0.45;
+    if (state.leanLeft && state.layers.roof) {
+      const sL = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, leanSlopeLen), matRoof);
+      sL.position.set(0, leanMidY, -halfS - leanL / 2);
+      sL.rotation.x = -Math.PI / 2 - leanSlopeAng;
+      buildingGroup.add(sL);
+    }
+    if (state.leanRight && state.layers.roof) {
+      const sR = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, leanSlopeLen), matRoof);
+      sR.position.set(0, leanMidY, halfS + leanR / 2);
+      sR.rotation.x = -Math.PI / 2 + leanSlopeAng;
+      buildingGroup.add(sR);
     }
   }
 
@@ -809,21 +1071,20 @@ function drawTruss() {
   trussMembers = [];
 
   const padX = 88;
-  const totalH = state.clearHeight + m.peakDepth;
+  const maxTopYFt = Math.max(...s4.fea.nodes.map(n => n.y));
+  const totalH = state.clearHeight + maxTopYFt;
   const scale = Math.min((w - padX * 2) / state.span, (h - 165) / totalH);
 
   const drawW = state.span * scale;
   const ox = (w - drawW) / 2;
   const floorY = h - 72;
   const botChordY = floorY - state.clearHeight * scale;
-  const eaveTopY = botChordY - m.eaveDepth * scale;
-  const peakTopY = botChordY - m.peakDepth * scale;
-  const dx = drawW / m.panels;
-  const halfP = m.panels / 2;
+  const toPxX = xFt => ox + xFt * scale;
+  const toPxY = yFt => botChordY - yFt * scale;
 
-  // Helper to get top chord Y at panel index i
-  const getTopY = i => peakTopY + (Math.abs(i - halfP) / halfP) * (eaveTopY - peakTopY);
-  const getDepthFt = i => m.peakDepth - (Math.abs(i - halfP) / halfP) * m.roofRise;
+  const leftTopPx = toPxY(s4.fea.nodes[m.panels + 1].y);
+  const rightTopPx = toPxY(s4.fea.nodes[2 * m.panels + 1].y);
+  const peakTopY = toPxY(maxTopYFt);
 
   // Concrete Floor Slab
   ctx.fillStyle = '#1e293b';
@@ -834,82 +1095,66 @@ function drawTruss() {
   // Steel Columns
   ctx.strokeStyle = '#64748b'; ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.moveTo(ox, floorY); ctx.lineTo(ox, eaveTopY);
-  ctx.moveTo(ox + drawW, floorY); ctx.lineTo(ox + drawW, eaveTopY);
+  ctx.moveTo(ox, floorY); ctx.lineTo(ox, leftTopPx);
+  ctx.moveTo(ox + drawW, floorY); ctx.lineTo(ox + drawW, rightTopPx);
   ctx.stroke();
 
-  // Column Support Reactions (Emerald Upward under Gravity, Amber Downward under Uplift)
+  // Optional ASCE 7 Snow Drift Blanket Overlay when Snow / Drift case is active
+  if (state.loadCase === 'snow' || state.loadCase === 'drift') {
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i <= m.panels; i++) {
+      const nd = s4.fea.nodes[m.panels + 1 + i];
+      const px = toPxX(nd.x), py = toPxY(nd.y);
+      if (i === 0) ctx.moveTo(px, py - 4);
+      else ctx.lineTo(px, py - 4);
+    }
+    for (let i = m.panels; i >= 0; i--) {
+      const nd = s4.fea.nodes[m.panels + 1 + i];
+      const px = toPxX(nd.x), py = toPxY(nd.y);
+      const frac = i / m.panels;
+      const snowH = state.loadCase === 'drift'
+        ? 10 + (frac >= 0.5 ? (frac - 0.5) * 52 : 0)
+        : 14;
+      ctx.lineTo(px, py - 4 - snowH);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.25)';
+    ctx.fill();
+    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Exact Column Support Reactions (Left & Right can differ under Asymmetric Snow Drift!)
   const rColor = s4.isGravity ? '#10b981' : '#f59e0b';
-  [ox, ox + drawW].forEach(rx => {
+  [[ox, s4.fea.rLeft], [ox + drawW, s4.fea.rRight]].forEach(([rx, rVal]) => {
+    const upward = rVal >= 0;
     ctx.strokeStyle = rColor; ctx.fillStyle = rColor; ctx.lineWidth = 2.5;
     const ay1 = floorY - 4, ay2 = floorY - 38;
     ctx.beginPath(); ctx.moveTo(rx, ay1); ctx.lineTo(rx, ay2); ctx.stroke();
     ctx.beginPath();
-    if (s4.isGravity) { ctx.moveTo(rx, ay2); ctx.lineTo(rx - 5, ay2 + 9); ctx.lineTo(rx + 5, ay2 + 9); }
+    if (upward) { ctx.moveTo(rx, ay2); ctx.lineTo(rx - 5, ay2 + 9); ctx.lineTo(rx + 5, ay2 + 9); }
     else { ctx.moveTo(rx, ay1); ctx.lineTo(rx - 5, ay1 - 9); ctx.lineTo(rx + 5, ay1 - 9); }
     ctx.closePath(); ctx.fill();
     ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
-    ctx.fillText(`R = ${Math.abs(s4.reactionKips).toFixed(2)}k`, rx, floorY + 26);
+    ctx.fillText(`R = ${Math.abs(rVal).toFixed(2)}k`, rx, floorY + 26);
   });
 
-  // Build FEA Member List with Per-Panel Axial Forces
-  const signG = s4.isGravity ? 1 : -1;
-  const L = state.span;
-  const pitchCos = Math.cos(Math.atan(state.pitch / 12));
-
-  for (let i = 0; i < m.panels; i++) {
-    const x1 = ox + i * dx, x2 = ox + (i + 1) * dx;
-    const yT1 = getTopY(i), yT2 = getTopY(i + 1);
-    const xMidFt = ((i + 0.5) / m.panels) * L;
-    const dMidFt = (getDepthFt(i) + getDepthFt(i + 1)) / 2;
-    const M_x = (Math.abs(s4.wKlf) * xMidFt * (L - xMidFt)) / 2; // parabolic moment at panel i
-    const chordMag = M_x / dMidFt;
-
-    // Top Chord Segment
-    const tcForce = -signG * (chordMag / pitchCos);
+  // Map Exact Solved 2D DSM FEA Members into Canvas Coordinates
+  s4.fea.members.forEach(mem => {
+    const p1 = s4.fea.nodes[mem.n1], p2 = s4.fea.nodes[mem.n2];
+    const isTop = mem.kind === 'Top Chord';
+    const isBot = mem.kind === 'Bottom Chord';
+    const cap = isTop ? s4.topCap : (isBot ? s4.botCap : s4.webSec.cap);
+    const klr = isTop ? s4.topKLr : (isBot ? s4.botKLr : (mem.lenFt * 12) / 0.94);
     trussMembers.push({
-      id: `tc-${i}`, kind: 'Top Chord', name: `Top Chord Panel ${i + 1}`,
-      x1, y1: yT1, x2, y2: yT2,
-      force: tcForce, cap: s4.topCap, klr: s4.topKLr,
-      util: Math.abs(tcForce) / s4.topCap
+      id: mem.id, kind: mem.kind, name: mem.name,
+      x1: toPxX(p1.x), y1: toPxY(p1.y), x2: toPxX(p2.x), y2: toPxY(p2.y),
+      force: mem.force, cap, klr,
+      util: Math.abs(mem.force) / Math.max(0.1, cap)
     });
-
-    // Bottom Chord Segment
-    const bcForce = +signG * chordMag;
-    trussMembers.push({
-      id: `bc-${i}`, kind: 'Bottom Chord', name: `Bottom Chord Panel ${i + 1}`,
-      x1, y1: botChordY, x2, y2: botChordY,
-      force: bcForce, cap: s4.botCap, klr: s4.botKLr,
-      util: Math.abs(bcForce) / Math.max(0.1, s4.botCap)
-    });
-
-    // Diagonal Web
-    const shearX = Math.abs(s4.wKlf) * Math.abs(L / 2 - xMidFt);
-    const diagAng = Math.atan2(dMidFt, L / m.panels);
-    const diagMag = shearX / Math.sin(diagAng);
-    const isLeft = i < halfP;
-    const dForce = +signG * diagMag;
-    trussMembers.push({
-      id: `dg-${i}`, kind: 'Web Diagonal', name: `Web Diagonal ${i + 1}`,
-      x1: isLeft ? x1 : x1, y1: isLeft ? botChordY : yT1,
-      x2: isLeft ? x2 : x2, y2: isLeft ? yT2 : botChordY,
-      force: dForce, cap: s4.webSec.cap, klr: 52.0,
-      util: diagMag / s4.webSec.cap
-    });
-
-    // Interior Vertical Web
-    if (i > 0) {
-      const xNodeFt = (i / m.panels) * L;
-      const vShear = Math.abs(s4.wKlf) * Math.abs(L / 2 - xNodeFt) * 0.72;
-      const vForce = -signG * vShear;
-      trussMembers.push({
-        id: `vt-${i}`, kind: 'Web Vertical', name: `Web Vertical ${i}`,
-        x1, y1: botChordY, x2: x1, y2: yT1,
-        force: vForce, cap: s4.webSec.cap, klr: 44.0,
-        util: vShear / s4.webSec.cap
-      });
-    }
-  }
+  });
 
   // Draw All Truss Members (Color = Red Comp / Blue Tens; Width scaled by utilization)
   trussMembers.forEach(mem => {
@@ -937,7 +1182,7 @@ function drawTruss() {
 
   // Bottom-Chord Fly Brace Markers (when Braced @ 15' O.C. is ON)
   if (state.s4Braced) {
-    const nBraces = Math.max(1, Math.floor(L / 15) - 1);
+    const nBraces = Math.max(1, Math.floor(state.span / 15) - 1);
     for (let b = 1; b <= nBraces; b++) {
       const bx = ox + (b / (nBraces + 1)) * drawW;
       ctx.fillStyle = '#10b981';
@@ -948,45 +1193,52 @@ function drawTruss() {
     }
   }
 
-  // Purlin Bearing Nodes + Node Point Load Arrows (P = 2.63k)
+  // Purlin Bearing Nodes + Per-Node Load Arrows (scaled by local drift load!)
   for (let i = 0; i <= m.panels; i++) {
-    const px = ox + i * dx;
-    const py = getTopY(i);
+    const nd = s4.fea.nodes[m.panels + 1 + i];
+    const px = toPxX(nd.x), py = toPxY(nd.y);
+    const localP = s4.nodeLoadsY[i];
+    const arrowLen = Math.min(38, Math.max(14, Math.abs(localP) * 5.5));
+    const pColor = s4.isGravity ? (state.loadCase === 'drift' || state.loadCase === 'snow' ? '#7dd3fc' : '#f59e0b') : '#38bdf8';
 
-    // Point load arrow at each purlin node
-    const pColor = s4.isGravity ? '#f59e0b' : '#38bdf8';
     ctx.strokeStyle = pColor; ctx.fillStyle = pColor; ctx.lineWidth = 1.4;
-    const yA = py - 28, yB = py - 7;
+    const yA = py - 7 - arrowLen, yB = py - 7;
     ctx.beginPath(); ctx.moveTo(px, yA); ctx.lineTo(px, yB); ctx.stroke();
     ctx.beginPath();
     if (s4.isGravity) { ctx.moveTo(px, yB); ctx.lineTo(px - 3.5, yB - 5.5); ctx.lineTo(px + 3.5, yB - 5.5); }
     else { ctx.moveTo(px, yA); ctx.lineTo(px - 3.5, yA + 5.5); ctx.lineTo(px + 3.5, yA + 5.5); }
     ctx.closePath(); ctx.fill();
 
-    // Node dot
     ctx.fillStyle = '#f59e0b';
-    ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#090d16'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 3.8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#090d16'; ctx.lineWidth = 1.1; ctx.stroke();
   }
 
-  // Force Labels directly on peak Top Chord, Bottom Chord & End Diagonal
+  // Per-Frame Localized Point Load (HVAC RTU / Hoist) Arrow at Mid-Span
+  if (s4.rtuKips > 0) {
+    const midNd = s4.fea.nodes[m.panels + 1 + Math.floor(m.panels / 2)];
+    const mx = toPxX(midNd.x), my = toPxY(midNd.y);
+    ctx.strokeStyle = '#f472b6'; ctx.fillStyle = '#f472b6'; ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(mx, my - 56); ctx.lineTo(mx, my - 10); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx, my - 8); ctx.lineTo(mx - 6, my - 19); ctx.lineTo(mx + 6, my - 19); ctx.closePath(); ctx.fill();
+    ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`RTU POINT LOAD: ${s4.rtuKips.toFixed(1)}k (Frame ${s4.fIdx})`, mx, my - 62);
+  }
+
+  // Force Labels directly on peak Top Chord & Bottom Chord
   ctx.font = '700 11px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   const tcSign = s4.topForce >= 0 ? '+' : '';
   const bcSign = s4.botForce >= 0 ? '+' : '';
   ctx.fillStyle = s4.topForce < 0 ? '#fca5a5' : '#93c5fd';
-  ctx.fillText(`TOP CHORD: ${tcSign}${s4.topForce.toFixed(1)} kips (${s4.topForce < 0 ? 'COMP' : 'TENS'})`, ox + drawW / 2, peakTopY - 38);
+  ctx.fillText(`[${state.trussType.toUpperCase()} • FRAME ${s4.fIdx}] TOP: ${tcSign}${s4.topForce.toFixed(1)}k (${s4.topForce < 0 ? 'COMP' : 'TENS'})`, ox + drawW / 2, peakTopY - 40);
 
   ctx.fillStyle = s4.botForce < 0 ? '#fca5a5' : '#93c5fd';
   const bcStatus = s4.upliftBucklingFail ? ' — BUCKLING FAILURE!' : '';
   ctx.fillText(`BOTTOM CHORD: ${bcSign}${s4.botForce.toFixed(1)} kips (${s4.botForce < 0 ? 'COMP' : 'TENS'})${bcStatus}`, ox + drawW / 2, botChordY + 22);
 
-  // Node load legend at left eave
-  ctx.fillStyle = '#fbbf24'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
-  ctx.fillText(`P = ${Math.abs(s4.panelLoadKips).toFixed(2)}k / node`, ox + 6, eaveTopY - 36);
-
   // Dimensions
-  drawDimLine(ctx, ox, floorY + 42, ox + drawW, floorY + 42, `Clear Span = ${state.span} ft (${m.panels} panels @ ${(L / m.panels).toFixed(1)}')`, '#cbd5e1');
+  drawDimLine(ctx, ox, floorY + 42, ox + drawW, floorY + 42, `Clear Span = ${state.span} ft (${m.panels} panels • Frame ${s4.fIdx} Trib = ${s4.trib}')`, '#cbd5e1');
   drawDimLine(ctx, ox + 36, botChordY, ox + 36, floorY, `Clear = ${state.clearHeight}'`, '#38bdf8');
 }
 
@@ -2848,6 +3100,40 @@ function updateUI() {
 
   // Stage 5 Live Columns, Bracing & Foundations UI
   const s5 = computeStage5();
+  // StructLab v2: Multi-Truss, Lean-To, Snow & Per-Frame UI Sync
+  const trussNames = { pratt: 'Pratt', howe: 'Howe', warren: 'Warren', scissor: 'Scissor', monoslope: 'Mono-Slope' };
+  document.getElementById('val-truss-type').textContent = trussNames[state.trussType] || 'Pratt';
+  const leanCount = (state.leanLeft ? 1 : 0) + (state.leanRight ? 1 : 0);
+  document.getElementById('val-lean-width').textContent = leanCount > 0 ? `${leanCount}× ${state.leanWidth}' Wing` : `${state.leanWidth}' Wide`;
+  document.getElementById('val-snow-pg').textContent = `${state.snowPg} psf`;
+  const caseLabels = { gravity: 'D + Lr', uplift: '0.6D + 0.6W', snow: `D + S (${Math.round(0.7 * state.snowPg)} psf)`, drift: 'D + S_drift' };
+  document.getElementById('val-s4-case').textContent = caseLabels[state.loadCase] || 'D + Lr';
+  document.getElementById('val-s4-frame-trib').textContent = `${s4.trib}' Trib`;
+  document.getElementById('val-frame-rtu').textContent = `${s4.rtuKips.toFixed(1)} kips`;
+  document.getElementById('param-frame-rtu').value = s4.rtuKips;
+
+  // Populate Per-Frame selector dropdown
+  const fSel = document.getElementById('s4-frame-select');
+  if (fSel) {
+    const curOpts = fSel.options.length;
+    if (curOpts !== m.frameCount) {
+      fSel.innerHTML = '';
+      for (let f = 1; f <= m.frameCount; f++) {
+        const opt = document.createElement('option');
+        opt.value = String(f);
+        const kind = (f === 1 || f === m.frameCount) ? 'Endwall' : 'Interior';
+        opt.textContent = `Frame ${f} (${kind})`;
+        fSel.appendChild(opt);
+      }
+    }
+    fSel.value = String(Math.min(state.selectedFrame, m.frameCount));
+  }
+
+  // Update topbar project header with Monitor dimensions when Lean-Tos are active
+  if (m.leanSpanTotal > 0) {
+    document.getElementById('header-project-dim').textContent = `${m.totalSpan}' × ${m.length}' Monitor (${state.span}'+${m.leanSpanTotal}')`;
+  }
+
   document.getElementById('val-s5-soil').textContent = `${state.s5SoilQa.toLocaleString()} psf`;
   document.getElementById('val-s5-foot').textContent = `${s5.B.toFixed(1)}' × ${s5.B.toFixed(1)}'`;
 
@@ -3284,9 +3570,26 @@ window.addEventListener('DOMContentLoaded', () => {
   bindSegmented('purlin-depth-group', val => { state.purlinDepth = +val; });
   bindSegmented('load-case-group', val => {
     state.loadCase = val;
-    document.getElementById('load-case-note').innerHTML = val === 'gravity'
-      ? 'Downward dead &amp; snow loads put the top chord in <strong>compression</strong> and bottom chord in <strong>tension</strong>.'
-      : 'Severe wind suction pulls the roof UP, causing <strong>force reversal</strong>: the bottom chord goes into compression and can buckle without bracing!';
+    const notes = {
+      gravity: 'Gravity (D + Lr): Top chord in <strong>compression</strong>, bottom chord in <strong>tension</strong>. Hover any FEA member to inspect exact axial forces.',
+      uplift: 'Wind Uplift (0.6D + 0.6W): Severe suction causes <strong>force reversal</strong> — bottom chord snaps into compression and requires fly braces!',
+      snow: `Balanced Snow (D + S, ASCE 7 Eq. 7.3-1): Flat roof snow p_f = 0.7×p_g adds heavy sustained downward gravity load across all purlin nodes.`,
+      drift: 'Roof-Step Snow Drift (ASCE 7 §7.7): Wind sweeps snow off the upper roof into a heavy asymmetric triangular drift on the leeward/lean-to side!'
+    };
+    document.getElementById('load-case-note').innerHTML = notes[val] || notes.gravity;
+  });
+
+  // StructLab v2: Multi-Truss, Monitor Lean-Tos, Snow & Per-Frame Controls
+  document.getElementById('s4-truss-type').addEventListener('change', e => { state.trussType = e.target.value; updateUI(); });
+  document.getElementById('toggle-lean-left').addEventListener('change', e => { state.leanLeft = e.target.checked; updateUI(); });
+  document.getElementById('toggle-lean-right').addEventListener('change', e => { state.leanRight = e.target.checked; updateUI(); });
+  bindSegmented('lean-width-group', val => { state.leanWidth = +val; });
+  document.getElementById('param-snow-pg').addEventListener('input', e => { state.snowPg = +e.target.value; updateUI(); });
+  document.getElementById('s4-frame-select').addEventListener('change', e => { state.selectedFrame = +e.target.value; updateUI(); });
+  document.getElementById('param-frame-rtu').addEventListener('input', e => {
+    const fIdx = Math.min(state.selectedFrame, getMetrics().frameCount);
+    state.frameRtuLoads[fIdx] = +e.target.value;
+    updateUI();
   });
 
   // 3D Layer toggles

@@ -144,6 +144,36 @@
 
           <div class="control-group">
             <div class="control-label">
+              <label for="s4-truss-type">Truss / Frame Type</label>
+              <span class="mono-val" id="val-truss-type">Pratt</span>
+            </div>
+            <select id="s4-truss-type" class="cad-select">
+              <option value="pratt" selected>Pitched Pratt Truss (Standard)</option>
+              <option value="howe">Pitched Howe Truss (Uplift)</option>
+              <option value="warren">Warren Truss (Open-Web)</option>
+              <option value="scissor">Scissor Truss (Vaulted)</option>
+              <option value="monoslope">Mono-Slope / Shed Truss</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Monitor Lean-To Wings</label>
+              <span class="mono-val" id="val-lean-width">20' Wide</span>
+            </div>
+            <div class="lean-toggle-row">
+              <label class="mini-check"><input type="checkbox" id="toggle-lean-left"> Left Lean-To</label>
+              <label class="mini-check"><input type="checkbox" id="toggle-lean-right"> Right Lean-To</label>
+            </div>
+            <div class="segmented-control" id="lean-width-group" style="margin-top:5px;">
+              <button type="button" class="seg-btn" data-val="15">15'</button>
+              <button type="button" class="seg-btn active" data-val="20">20'</button>
+              <button type="button" class="seg-btn" data-val="25">25'</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
               <label>Z-Purlin Depth (d)</label>
               <span class="mono-val" id="val-purlin-depth">9.5"</span>
             </div>
@@ -202,13 +232,39 @@
 
           <div class="control-group">
             <div class="control-label">
-              <label>Load Combination</label>
+              <label>ASCE 7 Load Case</label>
               <span class="mono-val" id="val-s4-case">D + Lr</span>
             </div>
-            <div class="segmented-control" id="load-case-group">
+            <div class="segmented-grid-2x2" id="load-case-group">
               <button type="button" class="seg-btn active" data-val="gravity">Gravity</button>
               <button type="button" class="seg-btn" data-val="uplift">Wind Uplift</button>
+              <button type="button" class="seg-btn" data-val="snow">Snow (D+S)</button>
+              <button type="button" class="seg-btn" data-val="drift">Snow Drift</button>
             </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-snow-pg">Ground Snow Load (p<sub>g</sub>)</label>
+              <span class="mono-val" id="val-snow-pg">35 psf</span>
+            </div>
+            <input type="range" id="param-snow-pg" min="15" max="80" step="5" value="35">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="s4-frame-select">Inspect Individual Frame</label>
+              <span class="mono-val text-sky" id="val-s4-frame-trib">25' Trib</span>
+            </div>
+            <select id="s4-frame-select" class="cad-select"></select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-frame-rtu">Frame Point Load (HVAC/Hoist)</label>
+              <span class="mono-val text-amber" id="val-frame-rtu">0.0 kips</span>
+            </div>
+            <input type="range" id="param-frame-rtu" min="0" max="15" step="0.5" value="0">
           </div>
 
           <div class="control-group">
