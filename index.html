@@ -110,15 +110,21 @@
             <input type="range" id="param-bays" min="2" max="8" step="1" value="4">
           </div>
 
-          <div class="control-group">
+          <div class="control-group" id="bay-spacing-control">
             <div class="control-label">
               <label for="param-bay-spacing">Bay Spacing</label>
-              <span class="mono-val" id="val-bay-spacing">25 ft</span>
+              <div class="val-with-badge">
+                <span class="bay-badge is-standard" id="bay-spacing-badge">STD</span>
+                <span class="mono-val is-standard" id="val-bay-spacing">25 ft</span>
+              </div>
             </div>
-            <div class="segmented-control" id="bay-spacing-group">
-              <button type="button" class="seg-btn" data-val="20">20'</button>
-              <button type="button" class="seg-btn active" data-val="25">25'</button>
-              <button type="button" class="seg-btn" data-val="30">30'</button>
+            <input type="range" id="param-bay-spacing" class="bay-slider is-standard" min="15" max="35" step="1" value="25">
+            <div class="bay-ticks" id="bay-spacing-ticks">
+              <button type="button" class="bay-tick" data-val="15" style="left: 0%">15'</button>
+              <button type="button" class="bay-tick is-std-mark" data-val="20" style="left: 25%" title="Standard 20' bay">20'</button>
+              <button type="button" class="bay-tick is-std-mark active" data-val="25" style="left: 50%" title="Standard 25' sweet spot">25'</button>
+              <button type="button" class="bay-tick is-std-mark" data-val="30" style="left: 75%" title="Standard 30' bay">30'</button>
+              <button type="button" class="bay-tick" data-val="35" style="left: 100%">35'</button>
             </div>
           </div>
 

@@ -3032,7 +3032,28 @@ function updateUI() {
   document.getElementById('header-project-dim').innerHTML = `${state.span}' &times; ${m.length}' Warehouse`;
   document.getElementById('val-span').textContent = `${state.span} ft`;
   document.getElementById('val-bays').textContent = `${state.bays} bays`;
-  document.getElementById('val-bay-spacing').textContent = `${state.baySpacing} ft`;
+
+  const bayValEl = document.getElementById('val-bay-spacing');
+  const bayBadgeEl = document.getElementById('bay-spacing-badge');
+  const baySliderEl = document.getElementById('param-bay-spacing');
+  const isStdBay = (state.baySpacing === 20 || state.baySpacing === 25 || state.baySpacing === 30);
+  const isOverspanBay = state.baySpacing > 30;
+  const bayStateClass = isStdBay ? 'is-standard' : (isOverspanBay ? 'is-overspan' : 'is-custom');
+
+  bayValEl.textContent = `${state.baySpacing} ft`;
+  bayValEl.className = `mono-val ${bayStateClass}`;
+  if (bayBadgeEl) {
+    bayBadgeEl.className = `bay-badge ${bayStateClass}`;
+    bayBadgeEl.textContent = isStdBay ? 'STD' : (isOverspanBay ? 'LONG' : 'CUSTOM');
+  }
+  if (baySliderEl) {
+    baySliderEl.value = state.baySpacing;
+    baySliderEl.className = `bay-slider ${bayStateClass}`;
+  }
+  document.querySelectorAll('#bay-spacing-ticks .bay-tick').forEach(btn => {
+    btn.classList.toggle('active', +btn.dataset.val === state.baySpacing);
+  });
+
   document.getElementById('val-height').textContent = `${state.clearHeight} ft`;
   document.getElementById('val-pitch').textContent = `${state.pitch} : 12`;
   document.getElementById('val-purlin-depth').textContent = `${state.purlinDepth}"`;
@@ -3234,11 +3255,19 @@ function updateUI() {
 
   // Status bar
   const econText = state.baySpacing === 25
-    ? "Bay Economy: Optimal (25' Sweet Spot)"
+    ? "Bay Economy: Optimal (25' Standard Sweet Spot)"
     : state.baySpacing === 20
-      ? "Bay Economy: Conservative (More Frames)"
-      : "Bay Economy: Long-Span Purlins (Heavier Z)";
-  document.getElementById('status-economy').textContent = econText;
+      ? "Bay Economy: Standard 20' (Conservative / More Frames)"
+      : state.baySpacing === 30
+        ? "Bay Economy: Standard 30' (Long-Span Z-Purlins)"
+        : state.baySpacing < 20
+          ? `Bay Economy: Custom Short (${state.baySpacing}') — High Frame/Footing Count`
+          : state.baySpacing > 30
+            ? `Bay Economy: Over-Span (${state.baySpacing}') — Check Z-Purlin Deflection`
+            : `Bay Economy: Custom (${state.baySpacing}') — Non-Standard Mill Cut`;
+  const statusEconEl = document.getElementById('status-economy');
+  statusEconEl.textContent = econText;
+  statusEconEl.style.color = isStdBay ? 'var(--accent-emerald)' : (isOverspanBay ? 'var(--accent-red)' : 'var(--accent-amber)');
   document.getElementById('status-purlins').textContent = `Purlin Lines: ${m.purlinLines} • Nodes/Truss: ${m.purlinLines}`;
 
   // Contextual Concept Card
@@ -3577,7 +3606,18 @@ window.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  bindSegmented('bay-spacing-group', val => { state.baySpacing = +val; });
+  // Parametric Bay Spacing slider + quick-snap ticks
+  document.getElementById('param-bay-spacing').addEventListener('input', e => {
+    state.baySpacing = +e.target.value;
+    updateUI();
+  });
+  document.querySelectorAll('#bay-spacing-ticks .bay-tick').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.baySpacing = +btn.dataset.val;
+      updateUI();
+    });
+  });
+
   bindSegmented('pitch-group', val => { state.pitch = +val; });
   bindSegmented('purlin-depth-group', val => { state.purlinDepth = +val; });
   bindSegmented('load-case-group', val => {
@@ -3716,8 +3756,8 @@ window.addEventListener('DOMContentLoaded', () => {
     state.selectedFrame = 2;
     document.getElementById('param-span').value = 60;
     document.getElementById('param-bays').value = 4;
+    document.getElementById('param-bay-spacing').value = 25;
     document.getElementById('param-height').value = 20;
-    document.querySelectorAll('#bay-spacing-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '25'));
     document.querySelectorAll('#pitch-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '1'));
     document.querySelectorAll('#purlin-depth-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '9.5'));
     updateUI();

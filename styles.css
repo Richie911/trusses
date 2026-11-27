@@ -287,6 +287,102 @@ input[type="range"]::-webkit-slider-thumb:hover {
   transform: scale(1.15);
 }
 
+/* BAY SPACING PARAMETRIC COLOR CODING */
+.val-with-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bay-badge {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.bay-badge.is-standard {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--accent-emerald);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.bay-badge.is-custom {
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.bay-badge.is-overspan {
+  background: rgba(239, 68, 68, 0.16);
+  color: var(--accent-red);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.mono-val.is-standard { color: var(--accent-emerald); }
+.mono-val.is-custom { color: var(--accent-amber); }
+.mono-val.is-overspan { color: var(--accent-red); }
+
+input[type="range"].bay-slider.is-standard::-webkit-slider-thumb {
+  background: var(--accent-emerald);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.6), 0 0 8px rgba(16, 185, 129, 0.4);
+}
+
+input[type="range"].bay-slider.is-custom::-webkit-slider-thumb {
+  background: var(--accent-amber);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.6);
+}
+
+input[type="range"].bay-slider.is-overspan::-webkit-slider-thumb {
+  background: var(--accent-red);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.6);
+}
+
+.bay-ticks {
+  position: relative;
+  height: 18px;
+  margin-top: 4px;
+}
+
+.bay-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  background: transparent;
+  border: none;
+  padding: 1px 3px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.bay-tick:first-child { transform: translateX(0); }
+.bay-tick:last-child { transform: translateX(-100%); }
+
+.bay-tick:hover {
+  color: var(--text-primary);
+}
+
+.bay-tick.is-std-mark {
+  color: var(--accent-emerald);
+  font-weight: 600;
+}
+
+.bay-tick.is-std-mark.active {
+  background: rgba(16, 185, 129, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.45);
+}
+
+.bay-tick:not(.is-std-mark).active {
+  color: var(--accent-amber);
+  font-weight: 600;
+}
+
 .segmented-control {
   display: flex;
   background: var(--bg-canvas);
