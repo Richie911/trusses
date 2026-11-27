@@ -1,770 +1,1043 @@
-// Warehouse Concept Explorer - Interactive Logic
-document.addEventListener("DOMContentLoaded", () => {
-  initTabs();
-  initThree3D();
-  initPlanView();
-  initTrussView();
-  initPurlinView();
-});
+/**
+ * StructLab — Warehouse Structural Studio
+ * Interactive parametric 3D & 2D CAD visualizer for American-standard warehouses.
+ */
 
-// ---------------------------------------------------------------------------
-// 1. TAB SWITCHING
-// ---------------------------------------------------------------------------
-function initTabs() {
-  const tabs = document.querySelectorAll(".tab-btn");
-  const contents = document.querySelectorAll(".tab-content");
+const state = {
+  activeTab: '3d',
+  span: 60,           // ft (building width)
+  bays: 4,            // count
+  baySpacing: 25,     // ft (20, 25, 30)
+  clearHeight: 20,    // ft
+  pitch: 1,           // rise per 12 run (1:12, 2:12, 3:12)
+  purlinDepth: 9.5,   // inches (8, 9.5, 10, 12)
+  purlinSpacing: 5,   // ft on-center across span
+  selectedFrame: 2,   // 1-indexed frame
+  loadCase: 'gravity',// 'gravity' | 'uplift'
+  nestProgress: 0,    // 0 to 100
+  layers: {
+    trusses: true,
+    purlins: true,
+    bracing: true,
+    roof: true,
+    trib: false,
+    slab: true
+  }
+};
 
-  tabs.forEach(tab => {
-    tab.addEventListener("click", () => {
-      tabs.forEach(t => t.classList.remove("active"));
-      contents.forEach(c => c.classList.remove("active"));
-
-      tab.classList.add("active");
-      const targetId = tab.getAttribute("data-tab");
-      document.getElementById(targetId).classList.add("active");
-
-      // Trigger redraws if needed
-      if (targetId === "tab-plan") drawPlanView();
-      if (targetId === "tab-truss") drawTrussView();
-      if (targetId === "tab-purlin") drawPurlinView();
-    });
-  });
+// Derived structural geometry helpers
+function getMetrics() {
+  const length = state.bays * state.baySpacing;
+  const frameCount = state.bays + 1;
+  const interiorCount = Math.max(0, frameCount - 2);
+  const halfSpan = state.span / 2;
+  const roofRise = (halfSpan * state.pitch) / 12;
+  const eaveDepth = Math.max(2.0, +(state.span / 24).toFixed(1));
+  const peakDepth = +(eaveDepth + roofRise).toFixed(2);
+  const panels = Math.max(6, Math.round(state.span / state.purlinSpacing / 2) * 2);
+  const purlinLines = panels + 1;
+  const area = state.span * length;
+  return { length, frameCount, interiorCount, halfSpan, roofRise, eaveDepth, peakDepth, panels, purlinLines, area };
 }
 
-// ---------------------------------------------------------------------------
-// 2. THREE.JS 3D MODEL
-// ---------------------------------------------------------------------------
-let scene, camera, renderer, controls;
-let purlinGroup, roofMesh, trussGroup, tribPlanesGroup;
+// ============================================================
+// THREE.JS 3D STUDIO ENGINE
+// ============================================================
+let scene, camera, renderer, controls, buildingGroup;
+let threeInitialized = false;
 
-function initThree3D() {
-  const container = document.getElementById("three-canvas-container");
+function initThree() {
+  const container = document.getElementById('three-container');
   if (!container) return;
 
-  const width = container.clientWidth || 800;
-  const height = container.clientHeight || 550;
-
-  // Scene
-  scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x020617);
-
-  // Camera (Scaled in feet, origin at center of warehouse floor)
-  camera = new THREE.PerspectiveCamera(45, width / height, 1, 1000);
-  camera.position.set(90, 65, 110);
-
-  // Renderer
-  renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(width, height);
-  renderer.shadowMap.enabled = true;
-  container.appendChild(renderer.domElement);
-
-  // Orbit Controls
-  if (window.THREE && THREE.OrbitControls) {
-    controls = new THREE.OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.05;
-    controls.target.set(0, 10, 0);
-  }
-
-  // Lights
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
-  scene.add(ambientLight);
-
-  const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
-  dirLight.position.set(60, 100, 70);
-  scene.add(dirLight);
-
-  // Ground Grid (100' x 60' warehouse footprint)
-  const gridHelper = new THREE.GridHelper(140, 28, 0x334155, 0x1e293b);
-  gridHelper.position.y = -0.1;
-  scene.add(gridHelper);
-
-  // Concrete Slab
-  const slabGeo = new THREE.BoxGeometry(60, 0.6, 100);
-  const slabMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 });
-  const slab = new THREE.Mesh(slabGeo, slabMat);
-  slab.position.y = -0.3;
-  scene.add(slab);
-
-  // Build Warehouse Structure
-  buildWarehouse3D();
-
-  // Resize handler
-  window.addEventListener("resize", () => {
-    if (!container) return;
-    const w = container.clientWidth;
-    const h = container.clientHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-  });
-
-  // Toggles
-  document.getElementById("toggle-roof").addEventListener("change", (e) => {
-    if (roofMesh) roofMesh.visible = e.target.checked;
-  });
-  document.getElementById("toggle-purlins").addEventListener("change", (e) => {
-    if (purlinGroup) purlinGroup.visible = e.target.checked;
-  });
-  document.getElementById("toggle-trusses").addEventListener("change", (e) => {
-    if (trussGroup) trussGroup.visible = e.target.checked;
-  });
-  document.getElementById("toggle-trib").addEventListener("change", (e) => {
-    if (tribPlanesGroup) tribPlanesGroup.visible = e.target.checked;
-  });
-
-  // Animation Loop
-  function animate() {
-    requestAnimationFrame(animate);
-    if (controls) controls.update();
-    renderer.render(scene, camera);
-  }
-  animate();
-}
-
-function buildWarehouse3D() {
-  trussGroup = new THREE.Group();
-  purlinGroup = new THREE.Group();
-  tribPlanesGroup = new THREE.Group();
-  tribPlanesGroup.visible = false;
-
-  const baySpacing = 25; // 4 bays = 100 ft (Z from -50 to +50)
-  const span = 60;       // X from -30 to +30
-  const clearHeight = 20;
-  const eaveDepth = 2.5;
-  const peakDepth = 5.0;
-
-  const frameZPositions = [-50, -25, 0, 25, 50];
-
-  // Materials
-  const colMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.5, roughness: 0.5 });
-  const intTrussMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8 });
-  const endTrussMat = new THREE.MeshStandardMaterial({ color: 0xf87171 });
-  const purlinMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24 });
-
-  frameZPositions.forEach((z, index) => {
-    const isEndwall = (index === 0 || index === frameZPositions.length - 1);
-    const trussMat = isEndwall ? endTrussMat : intTrussMat;
-
-    // Columns (W-shapes / Tubes at X = -30 and X = +30)
-    [-30, 30].forEach(x => {
-      const colGeo = new THREE.BoxGeometry(1.2, clearHeight, 1.2);
-      const col = new THREE.Mesh(colGeo, colMat);
-      col.position.set(x, clearHeight / 2, z);
-      trussGroup.add(col);
-    });
-
-    // Truss Bottom Chord (Flat at Y = clearHeight, X from -30 to +30)
-    const bcGeo = new THREE.BoxGeometry(span, 0.6, 0.6);
-    const bc = new THREE.Mesh(bcGeo, trussMat);
-    bc.position.set(0, clearHeight, z);
-    trussGroup.add(bc);
-
-    // Truss Top Chords (Pitched 1:12)
-    // Left slope from (-30, 22.5) to (0, 25.0)
-    const leftLen = Math.sqrt(30 * 30 + 2.5 * 2.5);
-    const angle = Math.atan2(2.5, 30);
-
-    const tcLeftGeo = new THREE.BoxGeometry(leftLen, 0.6, 0.6);
-    const tcLeft = new THREE.Mesh(tcLeftGeo, trussMat);
-    tcLeft.position.set(-15, clearHeight + eaveDepth + 1.25, z);
-    tcLeft.rotation.z = angle;
-    trussGroup.add(tcLeft);
-
-    // Right slope from (0, 25.0) to (30, 22.5)
-    const tcRightGeo = new THREE.BoxGeometry(leftLen, 0.6, 0.6);
-    const tcRight = new THREE.Mesh(tcRightGeo, trussMat);
-    tcRight.position.set(15, clearHeight + eaveDepth + 1.25, z);
-    tcRight.rotation.z = -angle;
-    trussGroup.add(tcRight);
-
-    // Truss Web Members (Verticals & Diagonals)
-    const nodeXs = [-25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25];
-    nodeXs.forEach(x => {
-      const topY = clearHeight + eaveDepth + (1 - Math.abs(x) / 30) * 2.5;
-      const botY = clearHeight;
-      const vHeight = topY - botY;
-
-      const vertGeo = new THREE.BoxGeometry(0.3, vHeight, 0.3);
-      const vert = new THREE.Mesh(vertGeo, trussMat);
-      vert.position.set(x, botY + vHeight / 2, z);
-      trussGroup.add(vert);
-    });
-
-    // Tributary Visualizer Plates
-    const tribWidth = isEndwall ? 12.5 : 25;
-    const tribPlateGeo = new THREE.PlaneGeometry(span, tribWidth);
-    const tribPlateMat = new THREE.MeshBasicMaterial({
-      color: isEndwall ? 0xf87171 : 0x38bdf8,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide
-    });
-    const tribPlate = new THREE.Mesh(tribPlateGeo, tribPlateMat);
-    tribPlate.rotation.x = Math.PI / 2;
-    // Offset endwall plates so they sit correctly
-    const zOffset = (index === 0) ? -43.75 : (index === 4 ? 43.75 : z);
-    tribPlate.position.set(0, 0.1, zOffset);
-    tribPlanesGroup.add(tribPlate);
-  });
-
-  scene.add(trussGroup);
-  scene.add(tribPlanesGroup);
-
-  // Continuous Z-Purlins (Spaced roughly 5 ft along the top chord)
-  const purlinXs = [-30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30];
-  purlinXs.forEach(x => {
-    const topY = clearHeight + eaveDepth + (1 - Math.abs(x) / 30) * 2.5 + 0.5;
-    const purlinGeo = new THREE.BoxGeometry(0.5, 0.7, 100);
-    const purlin = new THREE.Mesh(purlinGeo, purlinMat);
-    purlin.position.set(x, topY, 0);
-    purlinGroup.add(purlin);
-  });
-  scene.add(purlinGroup);
-
-  // Roof Sheeting (Translucent)
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-30.5, clearHeight + eaveDepth + 0.9);
-  roofShape.lineTo(0, clearHeight + peakDepth + 0.9);
-  roofShape.lineTo(30.5, clearHeight + eaveDepth + 0.9);
-  roofShape.lineTo(30.5, clearHeight + eaveDepth + 0.8);
-  roofShape.lineTo(0, clearHeight + peakDepth + 0.8);
-  roofShape.lineTo(-30.5, clearHeight + eaveDepth + 0.8);
-  roofShape.closePath();
-
-  const extrudeSettings = { depth: 101, bevelEnabled: false };
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, extrudeSettings);
-  const roofMat = new THREE.MeshStandardMaterial({
-    color: 0x64748b,
-    transparent: true,
-    opacity: 0.3,
-    roughness: 0.4
-  });
-  roofMesh = new THREE.Mesh(roofGeo, roofMat);
-  roofMesh.position.set(0, 0, -50.5);
-  scene.add(roofMesh);
-}
-
-// ---------------------------------------------------------------------------
-// 3. 2D PLAN VIEW (TRIBUTARY WIDTHS)
-// ---------------------------------------------------------------------------
-let planCanvas, planCtx;
-let activeFrameHover = null;
-
-function initPlanView() {
-  planCanvas = document.getElementById("plan-canvas");
-  if (!planCanvas) return;
-  planCtx = planCanvas.getContext("2d");
-
-  planCanvas.addEventListener("mousemove", (e) => {
-    const rect = planCanvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    // Detect which frame is hovered
-    // Scale: canvas width 800 (margin 80 on left/right -> 640px for 100ft)
-    const originX = 80;
-    const originY = 60;
-    const wPx = 640;
-    const hPx = 380; // 60 ft span
-
-    const bayWidthPx = wPx / 4; // 160px per 25ft
-    const framePositions = [
-      originX,
-      originX + bayWidthPx,
-      originX + bayWidthPx * 2,
-      originX + bayWidthPx * 3,
-      originX + wPx
-    ];
-
-    let found = null;
-    framePositions.forEach((fx, idx) => {
-      if (Math.abs(x - fx) < 25 && y >= originY - 20 && y <= originY + hPx + 20) {
-        found = idx + 1;
-      }
-    });
-
-    if (found !== activeFrameHover) {
-      activeFrameHover = found;
-      drawPlanView();
-      updateFrameInfo(found);
-    }
-  });
-
-  planCanvas.addEventListener("mouseleave", () => {
-    activeFrameHover = null;
-    drawPlanView();
-    updateFrameInfo(null);
-  });
-
-  drawPlanView();
-}
-
-function updateFrameInfo(frameIndex) {
-  const title = document.getElementById("frame-info-title");
-  const desc = document.getElementById("frame-info-desc");
-
-  if (!frameIndex) {
-    title.innerText = "Hover over or click a Frame";
-    desc.innerText = "Move your cursor over Frame 1, 2, 3, 4, or 5 to see why interior frames carry twice as much load as endwall frames.";
+  if (typeof THREE === 'undefined') {
+    container.innerHTML = `
+      <div style="display:grid;place-items:center;height:100%;color:#94a3b8;text-align:center;padding:24px;">
+        <div>
+          <p style="font-size:14px;color:#f1f5f9;margin-bottom:6px;">3D Engine Offline</p>
+          <p style="font-size:12px;">Connect to the internet to load Three.js, or switch to the 2D CAD tabs (Plan, Truss, Z-Purlin) which work 100% offline.</p>
+        </div>
+      </div>`;
     return;
   }
 
-  if (frameIndex === 1 || frameIndex === 5) {
-    title.innerText = `Frame ${frameIndex} (Endwall Frame) — 12.5 ft Tributary`;
-    desc.innerHTML = `<strong>Tributary Width = 12.5 ft:</strong> As an end frame, it only supports <em>half of Bay ${frameIndex === 1 ? '1' : '4'}</em>. Because it carries half the roof area of an interior frame, its foundation and truss chords take <strong>50% less vertical load</strong>!`;
-  } else {
-    title.innerText = `Frame ${frameIndex} (Interior Frame) — 25.0 ft Tributary`;
-    desc.innerHTML = `<strong>Tributary Width = 25.0 ft:</strong> Carries 12.5 ft from the bay on the left PLUS 12.5 ft from the bay on the right.<br><strong>Governing Design:</strong> This frame carries <strong>100% full design load</strong> (1,500 sq ft of roof) and governs the structural sizing of your warehouse.`;
+  scene = new THREE.Scene();
+
+  const w = container.clientWidth || 800;
+  const h = container.clientHeight || 500;
+
+  camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 1000);
+  camera.position.set(85, 58, 95);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.07;
+  controls.maxPolarAngle = Math.PI / 2 - 0.02;
+  controls.target.set(0, 10, 0);
+
+  // Studio lighting
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.85);
+  scene.add(hemiLight);
+
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.95);
+  dirLight.position.set(70, 110, 65);
+  dirLight.castShadow = true;
+  dirLight.shadow.mapSize.width = 2048;
+  dirLight.shadow.mapSize.height = 2048;
+  dirLight.shadow.camera.near = 10;
+  dirLight.shadow.camera.far = 300;
+  const d = 120;
+  dirLight.shadow.camera.left = -d;
+  dirLight.shadow.camera.right = d;
+  dirLight.shadow.camera.top = d;
+  dirLight.shadow.camera.bottom = -d;
+  scene.add(dirLight);
+
+  const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.25);
+  fillLight.position.set(-80, 40, -60);
+  scene.add(fillLight);
+
+  // Subtle ground grid
+  const grid = new THREE.GridHelper(260, 52, 0x1e293b, 0x131c2e);
+  grid.position.y = -0.05;
+  scene.add(grid);
+
+  buildingGroup = new THREE.Group();
+  scene.add(buildingGroup);
+
+  threeInitialized = true;
+  rebuild3DModel();
+  animateThree();
+}
+
+function animateThree() {
+  if (!threeInitialized) return;
+  requestAnimationFrame(animateThree);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+function disposeGroup(group) {
+  while (group.children.length > 0) {
+    const obj = group.children[0];
+    group.remove(obj);
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) {
+      if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+      else obj.material.dispose();
+    }
   }
 }
 
-function drawPlanView() {
-  if (!planCtx) return;
-  const ctx = planCtx;
-  const w = planCanvas.width;
-  const h = planCanvas.height;
+function addBeam3D(parent, p1, p2, radius, material) {
+  const dir = new THREE.Vector3().subVectors(p2, p1);
+  const len = dir.length();
+  if (len < 0.01) return;
+  const geom = new THREE.BoxGeometry(radius, len, radius);
+  const mesh = new THREE.Mesh(geom, material);
+  mesh.position.copy(p1).add(p2).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+}
 
-  ctx.clearRect(0, 0, w, h);
+function rebuild3DModel() {
+  if (!threeInitialized || !buildingGroup) return;
+  disposeGroup(buildingGroup);
 
-  const originX = 80;
-  const originY = 60;
-  const boxW = 640;
-  const boxH = 380;
-  const bayW = boxW / 4;
+  const m = getMetrics();
+  const halfL = m.length / 2;
+  const halfS = m.halfSpan;
+  const H = state.clearHeight;
 
-  // Background grid
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, w, h);
-
-  // Draw Tributary Shading
-  const tribColors = [
-    "rgba(248, 113, 113, 0.25)", // Endwall 1
-    "rgba(56, 189, 248, 0.22)",  // Int 2
-    "rgba(56, 189, 248, 0.22)",  // Int 3
-    "rgba(56, 189, 248, 0.22)",  // Int 4
-    "rgba(248, 113, 113, 0.25)"  // Endwall 5
-  ];
-
-  // Draw 5 tributary bands
-  const bands = [
-    { x: originX, w: bayW / 2, idx: 1 },
-    { x: originX + bayW / 2, w: bayW, idx: 2 },
-    { x: originX + bayW * 1.5, w: bayW, idx: 3 },
-    { x: originX + bayW * 2.5, w: bayW, idx: 4 },
-    { x: originX + bayW * 3.5, w: bayW / 2, idx: 5 }
-  ];
-
-  bands.forEach((b, i) => {
-    ctx.fillStyle = (activeFrameHover === b.idx) ? "rgba(251, 191, 36, 0.4)" : tribColors[i];
-    ctx.fillRect(b.x, originY, b.w, boxH);
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
-    ctx.setLineDash([4, 4]);
-    ctx.strokeRect(b.x, originY, b.w, boxH);
-    ctx.setLineDash([]);
+  // Materials
+  const matSlab = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, metalness: 0.05 });
+  const matPier = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, metalness: 0.1 });
+  const matInterior = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35, metalness: 0.65 });
+  const matEndwall = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.65 });
+  const matSelected = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.25, metalness: 0.7, emissive: 0x831843, emissiveIntensity: 0.35 });
+  const matPurlin = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.75 });
+  const matBracing = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.4, metalness: 0.5 });
+  const matRoof = new THREE.MeshPhysicalMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.18,
+    roughness: 0.25,
+    metalness: 0.1,
+    side: THREE.DoubleSide,
+    depthWrite: false
   });
 
-  // Draw Purlin lines (horizontal every 5 ft -> 13 purlin lines)
-  ctx.strokeStyle = "rgba(251, 191, 36, 0.2)";
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 12; i++) {
-    const py = originY + (boxH / 12) * i;
-    ctx.beginPath();
-    ctx.moveTo(originX, py);
-    ctx.lineTo(originX + boxW, py);
-    ctx.stroke();
+  // 1. Concrete Slab & Footing Piers
+  if (state.layers.slab) {
+    const slabGeo = new THREE.BoxGeometry(m.length + 4, 0.6, state.span + 4);
+    const slab = new THREE.Mesh(slabGeo, matSlab);
+    slab.position.set(0, -0.3, 0);
+    slab.receiveShadow = true;
+    buildingGroup.add(slab);
   }
 
-  // Draw Warehouse Perimeter Boundary
-  ctx.strokeStyle = "#94a3b8";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(originX, originY, boxW, boxH);
+  // 2. Primary Frames (Columns + Pitched Pratt Trusses)
+  const frameXPositions = [];
+  for (let f = 0; f < m.frameCount; f++) {
+    const x = -halfL + f * state.baySpacing;
+    frameXPositions.push(x);
 
-  // Draw 5 Frames (Vertical lines)
-  for (let i = 0; i <= 4; i++) {
-    const fx = originX + bayW * i;
-    const isHovered = (activeFrameHover === (i + 1));
-    const isEnd = (i === 0 || i === 4);
+    if (!state.layers.trusses) continue;
 
-    ctx.strokeStyle = isHovered ? "#fbbf24" : (isEnd ? "#f87171" : "#38bdf8");
-    ctx.lineWidth = isHovered ? 4 : 3;
-    ctx.beginPath();
-    ctx.moveTo(fx, originY);
-    ctx.lineTo(fx, originY + boxH);
-    ctx.stroke();
+    const isEnd = (f === 0 || f === m.frameCount - 1);
+    const isSel = (f + 1 === state.selectedFrame);
+    const mat = isSel ? matSelected : (isEnd ? matEndwall : matInterior);
 
-    // Column markers (circles at top/bottom)
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.beginPath();
-    ctx.arc(fx, originY, 6, 0, Math.PI * 2);
-    ctx.arc(fx, originY + boxH, 6, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Frame label text
-    ctx.fillStyle = isHovered ? "#fbbf24" : "#f8fafc";
-    ctx.font = "bold 13px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`Frame ${i + 1}`, fx, originY - 14);
-
-    const tribLabel = isEnd ? "12.5' Trib" : "25' Trib";
-    ctx.font = "11px sans-serif";
-    ctx.fillStyle = isEnd ? "#f87171" : "#38bdf8";
-    ctx.fillText(tribLabel, fx, originY + boxH + 22);
-  }
-
-  // Dimensions & Annotations
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "12px sans-serif";
-  ctx.textAlign = "center";
-
-  // Bay Dimensions across bottom
-  for (let b = 0; b < 4; b++) {
-    const bx = originX + bayW * b + bayW / 2;
-    ctx.fillText(`Bay ${b + 1} (25 ft)`, bx, originY + boxH + 42);
-  }
-
-  // Overall 100 ft length
-  ctx.font = "bold 14px sans-serif";
-  ctx.fillStyle = "#38bdf8";
-  ctx.fillText("◄─────────────── Total Length: 100 ft ───────────────►", originX + boxW / 2, originY - 34);
-
-  // 60 ft Span along the left
-  ctx.save();
-  ctx.translate(originX - 35, originY + boxH / 2);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillText("◄──────── Span: 60 ft ────────►", 0, 0);
-  ctx.restore();
-}
-
-// ---------------------------------------------------------------------------
-// 4. 2D TRUSS CROSS-SECTION VIEW
-// ---------------------------------------------------------------------------
-let trussCanvas, trussCtx;
-
-function initTrussView() {
-  trussCanvas = document.getElementById("truss-canvas");
-  if (!trussCanvas) return;
-  trussCtx = trussCanvas.getContext("2d");
-  drawTrussView();
-}
-
-function drawTrussView() {
-  if (!trussCtx) return;
-  const ctx = trussCtx;
-  const w = trussCanvas.width;
-  const h = trussCanvas.height;
-
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, w, h);
-
-  const startX = 100;
-  const endX = 750;
-  const spanPx = endX - startX; // 650px = 60 ft (~10.83 px/ft)
-  const scale = spanPx / 60;
-
-  const floorY = 440;
-  const clearH = 20 * scale; // ~216 px
-  const botY = floorY - clearH; // 224 px
-
-  const eaveDepthPx = 2.5 * scale; // ~27 px
-  const peakDepthPx = 5.0 * scale; // ~54 px
-  const midX = (startX + endX) / 2;
-
-  // 1. Concrete Ground Floor
-  ctx.strokeStyle = "#475569";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(startX - 40, floorY);
-  ctx.lineTo(endX + 40, floorY);
-  ctx.stroke();
-
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "12px sans-serif";
-  ctx.fillText("Finished Floor Level (FFL = 0'-0\")", startX + 20, floorY + 20);
-
-  // 2. Columns (Left and Right)
-  ctx.strokeStyle = "#94a3b8";
-  ctx.lineWidth = 6;
-  // Left Column
-  ctx.beginPath();
-  ctx.moveTo(startX, floorY);
-  ctx.lineTo(startX, botY);
-  ctx.stroke();
-  // Right Column
-  ctx.beginPath();
-  ctx.moveTo(endX, floorY);
-  ctx.lineTo(endX, botY);
-  ctx.stroke();
-
-  // Clear Height Dimension
-  drawDimensionLine(ctx, startX - 35, floorY, startX - 35, botY, "20'-0\" Clear Height");
-
-  // 3. Bottom Chord (Flat, in TENSION)
-  ctx.strokeStyle = "#3b82f6";
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(startX, botY);
-  ctx.lineTo(endX, botY);
-  ctx.stroke();
-
-  // Bottom chord tension label
-  ctx.fillStyle = "#3b82f6";
-  ctx.font = "bold 13px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("BOTTOM CHORD: TENSION (Ties the columns together)", midX, botY + 24);
-
-  // 4. Top Chords (Sloped 1:12, in COMPRESSION)
-  const leftEaveY = botY - eaveDepthPx;
-  const peakY = botY - peakDepthPx;
-
-  ctx.strokeStyle = "#ef4444";
-  ctx.lineWidth = 5;
-  // Left slope
-  ctx.beginPath();
-  ctx.moveTo(startX, leftEaveY);
-  ctx.lineTo(midX, peakY);
-  ctx.stroke();
-  // Right slope
-  ctx.beginPath();
-  ctx.moveTo(midX, peakY);
-  ctx.lineTo(endX, leftEaveY);
-  ctx.stroke();
-
-  // Top chord compression label
-  ctx.fillStyle = "#ef4444";
-  ctx.font = "bold 13px sans-serif";
-  ctx.fillText("TOP CHORD: COMPRESSION (Braced by purlins every 5')", midX, peakY - 30);
-
-  // 5. Vertical and Diagonal Webs (Pratt Truss Layout)
-  const numPanels = 12; // 6 on each side (5 ft panels)
-  const panelWidth = spanPx / numPanels;
-
-  ctx.lineWidth = 2;
-  for (let i = 0; i <= numPanels; i++) {
-    const px = startX + panelWidth * i;
-    const distFromPeak = Math.abs(px - midX);
-    const depthAtX = peakDepthPx - (distFromPeak / (spanPx / 2)) * (peakDepthPx - eaveDepthPx);
-    const topY = botY - depthAtX;
-
-    // Vertical Web
-    ctx.strokeStyle = "#64748b";
-    ctx.beginPath();
-    ctx.moveTo(px, botY);
-    ctx.lineTo(px, topY);
-    ctx.stroke();
-
-    // Diagonal Web
-    if (i < numPanels / 2) {
-      // Slant towards center bottom
-      const nextTopY = botY - (peakDepthPx - (Math.abs((px + panelWidth) - midX) / (spanPx / 2)) * (peakDepthPx - eaveDepthPx));
-      ctx.beginPath();
-      ctx.moveTo(px, botY);
-      ctx.lineTo(px + panelWidth, nextTopY);
-      ctx.stroke();
-    } else if (i > numPanels / 2) {
-      // Slant towards center bottom on right side
-      const prevTopY = botY - (peakDepthPx - (Math.abs((px - panelWidth) - midX) / (spanPx / 2)) * (peakDepthPx - eaveDepthPx));
-      ctx.beginPath();
-      ctx.moveTo(px, botY);
-      ctx.lineTo(px - panelWidth, prevTopY);
-      ctx.stroke();
+    // Footing piers
+    if (state.layers.slab) {
+      [-halfS, halfS].forEach(z => {
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.0, 2.2), matPier);
+        pier.position.set(x, 0.2, z);
+        pier.receiveShadow = true;
+        buildingGroup.add(pier);
+      });
     }
 
-    // Purlin marker on top of each node!
-    ctx.fillStyle = "#fbbf24";
-    ctx.beginPath();
-    ctx.arc(px, topY, 5, 0, Math.PI * 2);
-    ctx.fill();
+    // Left & Right Steel Columns
+    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, -halfS), new THREE.Vector3(x, H + m.eaveDepth, -halfS), 0.9, mat);
+    addBeam3D(buildingGroup, new THREE.Vector3(x, 0, halfS), new THREE.Vector3(x, H + m.eaveDepth, halfS), 0.9, mat);
+
+    // Bottom Chord (Flat at clearHeight)
+    addBeam3D(buildingGroup, new THREE.Vector3(x, H, -halfS), new THREE.Vector3(x, H, halfS), 0.55, mat);
+
+    // Top Chord (Sloped to Ridge)
+    const pLeftEave = new THREE.Vector3(x, H + m.eaveDepth, -halfS);
+    const pRidge = new THREE.Vector3(x, H + m.peakDepth, 0);
+    const pRightEave = new THREE.Vector3(x, H + m.eaveDepth, halfS);
+    addBeam3D(buildingGroup, pLeftEave, pRidge, 0.55, mat);
+    addBeam3D(buildingGroup, pRidge, pRightEave, 0.55, mat);
+
+    // Truss Webs (Verticals + Diagonals)
+    const dz = state.span / m.panels;
+    for (let i = 0; i <= m.panels; i++) {
+      const z = -halfS + i * dz;
+      const distFromCenter = Math.abs(z);
+      const topY = H + m.peakDepth - (distFromCenter / halfS) * m.roofRise;
+
+      // Vertical web
+      if (i > 0 && i < m.panels) {
+        addBeam3D(buildingGroup, new THREE.Vector3(x, H, z), new THREE.Vector3(x, topY, z), 0.28, mat);
+      }
+
+      // Diagonal web
+      if (i < m.panels) {
+        const nextZ = z + dz;
+        const nextTopY = H + m.peakDepth - (Math.abs(nextZ) / halfS) * m.roofRise;
+        if (i < m.panels / 2) {
+          addBeam3D(buildingGroup, new THREE.Vector3(x, H, z), new THREE.Vector3(x, nextTopY, nextZ), 0.28, mat);
+        } else {
+          addBeam3D(buildingGroup, new THREE.Vector3(x, topY, z), new THREE.Vector3(x, H, nextZ), 0.28, mat);
+        }
+      }
+    }
   }
 
-  // Dimension Callouts
-  drawDimensionLine(ctx, endX + 35, botY, endX + 35, leftEaveY, "2.5' Eave");
-  drawDimensionLine(ctx, midX + 15, botY, midX + 15, peakY, "5.0' Peak Depth");
-  drawDimensionLine(ctx, startX, floorY + 40, endX, floorY + 40, "60'-0\" Total Span");
+  // 3. Z-Purlins running longitudinally across frames at every truss node
+  if (state.layers.purlins) {
+    const dz = state.span / m.panels;
+    const pHeight = state.purlinDepth / 12; // inches to ft
+    for (let i = 0; i <= m.panels; i++) {
+      const z = -halfS + i * dz;
+      const topY = H + m.peakDepth - (Math.abs(z) / halfS) * m.roofRise;
+      const purlinGeo = new THREE.BoxGeometry(m.length + 1.5, pHeight, 0.35);
+      const purlin = new THREE.Mesh(purlinGeo, matPurlin);
+      purlin.position.set(0, topY + pHeight / 2 + 0.25, z);
+      purlin.castShadow = true;
+      buildingGroup.add(purlin);
+    }
+  }
 
-  // Slope annotation
-  ctx.fillStyle = "#fbbf24";
-  ctx.font = "italic 13px sans-serif";
-  ctx.textAlign = "left";
-  ctx.fillText("Slope 1:12 (2.5' rise in 30')", startX + 120, peakY + 10);
+  // 4. Lateral X-Bracing (in first and last bays on side walls + roof)
+  if (state.layers.bracing && m.bays >= 1) {
+    const bracedBays = m.bays === 1 ? [0] : [0, m.bays - 1];
+    bracedBays.forEach(b => {
+      const x1 = frameXPositions[b];
+      const x2 = frameXPositions[b + 1];
+      [-halfS, halfS].forEach(z => {
+        addBeam3D(buildingGroup, new THREE.Vector3(x1, 0.5, z), new THREE.Vector3(x2, H, z), 0.18, matBracing);
+        addBeam3D(buildingGroup, new THREE.Vector3(x2, 0.5, z), new THREE.Vector3(x1, H, z), 0.18, matBracing);
+      });
+      // Roof plane X-bracing
+      const yEave = H + m.eaveDepth + 0.1;
+      const yRidge = H + m.peakDepth + 0.1;
+      addBeam3D(buildingGroup, new THREE.Vector3(x1, yEave, -halfS), new THREE.Vector3(x2, yRidge, 0), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x2, yEave, -halfS), new THREE.Vector3(x1, yRidge, 0), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x1, yRidge, 0), new THREE.Vector3(x2, yEave, halfS), 0.16, matBracing);
+      addBeam3D(buildingGroup, new THREE.Vector3(x2, yRidge, 0), new THREE.Vector3(x1, yEave, halfS), 0.16, matBracing);
+    });
+  }
+
+  // 5. Roof Sheeting (Translucent Glass-Like Panels)
+  if (state.layers.roof) {
+    const slopeLen = Math.hypot(halfS, m.roofRise) + 1.0;
+    const slopeAngle = Math.atan2(m.roofRise, halfS);
+    const pHeight = state.purlinDepth / 12;
+
+    const leftSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
+    leftSheet.position.set(0, H + m.eaveDepth + m.roofRise / 2 + pHeight + 0.35, -halfS / 2);
+    leftSheet.rotation.x = -Math.PI / 2 - slopeAngle;
+    buildingGroup.add(leftSheet);
+
+    const rightSheet = new THREE.Mesh(new THREE.PlaneGeometry(m.length + 2, slopeLen), matRoof);
+    rightSheet.position.set(0, H + m.eaveDepth + m.roofRise / 2 + pHeight + 0.35, halfS / 2);
+    rightSheet.rotation.x = -Math.PI / 2 + slopeAngle;
+    buildingGroup.add(rightSheet);
+  }
+
+  // 6. Tributary Zone Highlight on Floor
+  if (state.layers.trib) {
+    const fIdx = Math.min(state.selectedFrame, m.frameCount) - 1;
+    const x = frameXPositions[fIdx];
+    const leftW = fIdx === 0 ? 0 : state.baySpacing / 2;
+    const rightW = fIdx === m.frameCount - 1 ? 0 : state.baySpacing / 2;
+    const tribW = leftW + rightW;
+    const centerX = x - leftW + tribW / 2;
+    const isEnd = (fIdx === 0 || fIdx === m.frameCount - 1);
+
+    const tribMat = new THREE.MeshBasicMaterial({
+      color: isEnd ? 0xf59e0b : 0x38bdf8,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide
+    });
+    const tribPlane = new THREE.Mesh(new THREE.PlaneGeometry(tribW, state.span), tribMat);
+    tribPlane.rotation.x = -Math.PI / 2;
+    tribPlane.position.set(centerX, 0.08, 0);
+    buildingGroup.add(tribPlane);
+  }
 }
 
-function drawDimensionLine(ctx, x1, y1, x2, y2, text) {
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 1.5;
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "11px sans-serif";
+function setCameraPreset(preset) {
+  if (!threeInitialized) return;
+  const m = getMetrics();
+  const dist = Math.max(m.length, state.span) * 1.15;
+  controls.target.set(0, state.clearHeight * 0.5, 0);
 
+  if (preset === 'iso') camera.position.set(dist * 0.78, dist * 0.52, dist * 0.85);
+  else if (preset === 'front') camera.position.set(dist * 1.15, state.clearHeight * 0.65, 0.01);
+  else if (preset === 'side') camera.position.set(0.01, state.clearHeight * 0.65, dist * 1.15);
+  else if (preset === 'top') camera.position.set(0.01, dist * 1.35, 0.01);
+  controls.update();
+}
+
+// ============================================================
+// HIGH-DPI 2D CAD CANVAS HELPER
+// ============================================================
+function prepCanvas(canvasId) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return null;
+  const parent = canvas.parentElement;
+  const w = parent.clientWidth;
+  const h = parent.clientHeight;
+  if (w === 0 || h === 0) return null;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { canvas, ctx, w, h };
+}
+
+function drawDimLine(ctx, x1, y1, x2, y2, label, color = '#94a3b8', offset = 0) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
   ctx.stroke();
 
-  // Tick marks
+  // Ticks
+  const angle = Math.atan2(y2 - y1, x2 - x1);
   const tick = 5;
-  if (x1 === x2) { // Vertical
+  [[x1, y1], [x2, y2]].forEach(([px, py]) => {
     ctx.beginPath();
-    ctx.moveTo(x1 - tick, y1); ctx.lineTo(x1 + tick, y1);
-    ctx.moveTo(x2 - tick, y2); ctx.lineTo(x2 + tick, y2);
+    ctx.moveTo(px - Math.sin(angle) * tick, py + Math.cos(angle) * tick);
+    ctx.lineTo(px + Math.sin(angle) * tick, py - Math.cos(angle) * tick);
     ctx.stroke();
+  });
+
+  // Label pill
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2 + offset;
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(mx - tw / 2 - 6, my - 9, tw + 12, 18);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, mx, my);
+  ctx.restore();
+}
+
+// ============================================================
+// TAB 2: PLAN & TRIBUTARY WIDTHS (2D CAD)
+// ============================================================
+let planBounds = null;
+
+function drawPlan() {
+  const prep = prepCanvas('plan-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+  const m = getMetrics();
+
+  const padX = 95, padY = 85;
+  const availW = w - padX * 2;
+  const availH = h - padY * 2;
+  const scale = Math.min(availW / m.length, availH / state.span);
+  const drawW = m.length * scale;
+  const drawH = state.span * scale;
+  const ox = (w - drawW) / 2;
+  const oy = (h - drawH) / 2;
+
+  planBounds = { ox, oy, drawW, drawH, scale };
+
+  // Subtle floor fill
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.fillRect(ox, oy, drawW, drawH);
+
+  // Horizontal purlin lines (faint)
+  const dz = drawH / m.panels;
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < m.panels; i++) {
+    const y = oy + i * dz;
+    ctx.beginPath();
+    ctx.moveTo(ox, y);
+    ctx.lineTo(ox + drawW, y);
+    ctx.stroke();
+  }
+
+  // Ridge centerline
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.moveTo(ox, oy + drawH / 2);
+  ctx.lineTo(ox + drawW, oy + drawH / 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Highlight selected frame tributary area
+  const fIdx = Math.min(state.selectedFrame, m.frameCount) - 1;
+  const fx = ox + fIdx * state.baySpacing * scale;
+  const leftW = fIdx === 0 ? 0 : (state.baySpacing / 2) * scale;
+  const rightW = fIdx === m.frameCount - 1 ? 0 : (state.baySpacing / 2) * scale;
+  const isEnd = (fIdx === 0 || fIdx === m.frameCount - 1);
+
+  ctx.fillStyle = isEnd ? 'rgba(245, 158, 11, 0.18)' : 'rgba(56, 189, 248, 0.18)';
+  ctx.fillRect(fx - leftW, oy, leftW + rightW, drawH);
+
+  ctx.strokeStyle = isEnd ? '#f59e0b' : '#38bdf8';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 4]);
+  ctx.strokeRect(fx - leftW, oy, leftW + rightW, drawH);
+  ctx.setLineDash([]);
+
+  // Tributary dimension callout inside highlighted zone
+  const tribFt = (fIdx === 0 || fIdx === m.frameCount - 1) ? state.baySpacing / 2 : state.baySpacing;
+  drawDimLine(
+    ctx,
+    fx - leftW,
+    oy + drawH * 0.25,
+    fx + rightW,
+    oy + drawH * 0.25,
+    `Tributary = ${tribFt.toFixed(1)}'`,
+    isEnd ? '#f59e0b' : '#38bdf8'
+  );
+
+  // Outer building boundary
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(ox, oy, drawW, drawH);
+
+  // Frames, columns & CAD grid bubbles
+  for (let i = 0; i < m.frameCount; i++) {
+    const x = ox + i * state.baySpacing * scale;
+    const sel = (i === fIdx);
+    const end = (i === 0 || i === m.frameCount - 1);
+
+    // Truss line
+    ctx.strokeStyle = sel ? (end ? '#f59e0b' : '#38bdf8') : '#64748b';
+    ctx.lineWidth = sel ? 3.5 : 1.8;
+    ctx.beginPath();
+    ctx.moveTo(x, oy);
+    ctx.lineTo(x, oy + drawH);
+    ctx.stroke();
+
+    // Steel column squares
+    ctx.fillStyle = sel ? '#ffffff' : '#94a3b8';
+    ctx.fillRect(x - 4, oy - 4, 8, 8);
+    ctx.fillRect(x - 4, oy + drawH - 4, 8, 8);
+
+    // CAD Grid Bubble at bottom
+    const by = oy + drawH + 34;
+    ctx.beginPath();
+    ctx.arc(x, by, 13, 0, Math.PI * 2);
+    ctx.fillStyle = sel ? (end ? '#f59e0b' : '#38bdf8') : '#161f33';
+    ctx.fill();
+    ctx.strokeStyle = sel ? '#ffffff' : '#475569';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = sel ? '#090d16' : '#cbd5e1';
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${i + 1}`, x, by);
+
+    // Bay spacing label between frames
+    if (i < m.frameCount - 1) {
+      const nextX = ox + (i + 1) * state.baySpacing * scale;
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.fillText(`Bay ${i + 1} (${state.baySpacing}')`, (x + nextX) / 2, oy + drawH - 14);
+    }
+  }
+
+  // Overall dimensions
+  drawDimLine(ctx, ox, oy - 32, ox + drawW, oy - 32, `Total Length = ${m.length} ft (${state.bays} bays @ ${state.baySpacing}')`, '#cbd5e1');
+
+  // Vertical Span dimension
+  ctx.save();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  const dx = ox - 36;
+  ctx.beginPath();
+  ctx.moveTo(dx, oy);
+  ctx.lineTo(dx, oy + drawH);
+  ctx.stroke();
+  ctx.translate(dx, oy + drawH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(-52, -9, 104, 18);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`Span = ${state.span} ft`, 0, 0);
+  ctx.restore();
+}
+
+// ============================================================
+// TAB 3: TRUSS ELEVATION & FORCE REVERSAL (2D CAD)
+// ============================================================
+function drawTruss() {
+  const prep = prepCanvas('truss-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+  const m = getMetrics();
+
+  const padX = 85;
+  const totalH = state.clearHeight + m.peakDepth;
+  const scale = Math.min((w - padX * 2) / state.span, (h - 150) / totalH);
+
+  const drawW = state.span * scale;
+  const ox = (w - drawW) / 2;
+  const floorY = h - 65;
+  const botChordY = floorY - state.clearHeight * scale;
+  const eaveTopY = botChordY - m.eaveDepth * scale;
+  const peakTopY = botChordY - m.peakDepth * scale;
+
+  const isGravity = state.loadCase === 'gravity';
+  const topColor = isGravity ? '#ef4444' : '#3b82f6'; // Comp under gravity, Tension under uplift
+  const botColor = isGravity ? '#3b82f6' : '#ef4444'; // Tension under gravity, Comp under uplift
+
+  // Concrete Floor Slab
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(ox - 40, floorY, drawW + 80, 12);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(ox - 40, floorY);
+  ctx.lineTo(ox + drawW + 40, floorY);
+  ctx.stroke();
+
+  // Columns
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(ox, floorY);
+  ctx.lineTo(ox, eaveTopY);
+  ctx.moveTo(ox + drawW, floorY);
+  ctx.lineTo(ox + drawW, eaveTopY);
+  ctx.stroke();
+
+  // Load Arrows above roof
+  const arrowCount = 9;
+  ctx.strokeStyle = isGravity ? 'rgba(239, 68, 68, 0.7)' : 'rgba(56, 189, 248, 0.85)';
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < arrowCount; i++) {
+    const frac = i / arrowCount;
+    const ax = ox + frac * drawW;
+    const distC = Math.abs(frac - 0.5) * 2;
+    const roofY = peakTopY + distC * (eaveTopY - peakTopY);
+    const yTop = roofY - 36;
+    const yBot = roofY - 12;
+
+    ctx.beginPath();
+    ctx.moveTo(ax, yTop);
+    ctx.lineTo(ax, yBot);
+    ctx.stroke();
+
+    // Arrowhead
+    ctx.beginPath();
+    if (isGravity) {
+      ctx.moveTo(ax, yBot);
+      ctx.lineTo(ax - 4, yBot - 6);
+      ctx.lineTo(ax + 4, yBot - 6);
+    } else {
+      ctx.moveTo(ax, yTop);
+      ctx.lineTo(ax - 4, yTop + 6);
+      ctx.lineTo(ax + 4, yTop + 6);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Web Members (Verticals & Diagonals)
+  const dx = drawW / m.panels;
+  for (let i = 0; i <= m.panels; i++) {
+    const x = ox + i * dx;
+    const distFromCenter = Math.abs(i - m.panels / 2) / (m.panels / 2);
+    const topY = peakTopY + distFromCenter * (eaveTopY - peakTopY);
+
+    // Vertical
+    if (i > 0 && i < m.panels) {
+      ctx.strokeStyle = isGravity ? 'rgba(239, 68, 68, 0.55)' : 'rgba(59, 130, 246, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, botChordY);
+      ctx.lineTo(x, topY);
+      ctx.stroke();
+    }
+
+    // Diagonal
+    if (i < m.panels) {
+      const nextDist = Math.abs(i + 1 - m.panels / 2) / (m.panels / 2);
+      const nextTopY = peakTopY + nextDist * (eaveTopY - peakTopY);
+      ctx.strokeStyle = isGravity ? 'rgba(59, 130, 246, 0.65)' : 'rgba(239, 68, 68, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (i < m.panels / 2) {
+        ctx.moveTo(x, botChordY);
+        ctx.lineTo(x + dx, nextTopY);
+      } else {
+        ctx.moveTo(x, topY);
+        ctx.lineTo(x + dx, botChordY);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Bottom Chord
+  ctx.strokeStyle = botColor;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(ox, botChordY);
+  ctx.lineTo(ox + drawW, botChordY);
+  ctx.stroke();
+
+  // Top Chord
+  ctx.strokeStyle = topColor;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(ox, eaveTopY);
+  ctx.lineTo(ox + drawW / 2, peakTopY);
+  ctx.lineTo(ox + drawW, eaveTopY);
+  ctx.stroke();
+
+  // Purlin Nodes (Orange Dots)
+  for (let i = 0; i <= m.panels; i++) {
+    const x = ox + i * dx;
+    const distFromCenter = Math.abs(i - m.panels / 2) / (m.panels / 2);
+    const topY = peakTopY + distFromCenter * (eaveTopY - peakTopY);
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(x, topY, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#090d16';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Dimensions & Callouts
+  drawDimLine(ctx, ox, floorY + 26, ox + drawW, floorY + 26, `Clear Span = ${state.span} ft (${m.panels} panels)`, '#cbd5e1');
+
+  // Clear Height dimension line inside
+  drawDimLine(ctx, ox + 36, botChordY, ox + 36, floorY, `Clear = ${state.clearHeight}'`, '#38bdf8');
+
+  // Peak Depth callout
+  ctx.fillStyle = '#f1f5f9';
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`Ridge Depth: ${m.peakDepth} ft  |  Pitch: ${state.pitch}:12`, ox + drawW / 2, peakTopY - 48);
+
+  // Force badges
+  ctx.font = '700 11px "Inter", sans-serif';
+  ctx.fillStyle = botColor;
+  ctx.fillText(isGravity ? 'BOTTOM CHORD: TENSION (STRETCHING)' : 'BOTTOM CHORD: COMPRESSION (BUCKLING RISK!)', ox + drawW / 2, botChordY + 20);
+}
+
+// ============================================================
+// TAB 4: Z-PURLIN CROSS-SECTION & NESTING (2D CAD)
+// ============================================================
+function drawPurlin() {
+  const prep = prepCanvas('purlin-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const dInches = state.purlinDepth;
+  const scale = 16; // px per inch
+  const webH = dInches * scale;
+  const flangeW = 3.0 * scale;
+  const lipL = 0.85 * scale;
+  const cx = w / 2;
+  const cy = h / 2 + 12;
+
+  // Truss top chord support plate underneath
+  ctx.fillStyle = '#1e293b';
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(cx - 170, cy + webH / 2 + 6, 340, 18);
+  ctx.strokeRect(cx - 170, cy + webH / 2 + 6, 340, 18);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('PRIMARY TRUSS TOP CHORD SUPPORT', cx, cy + webH / 2 + 19);
+
+  // Draw Z-Purlin profile helper
+  function strokeZ(offsetX, offsetY, color, label) {
+    const x = cx + offsetX;
+    const y = cy + offsetY;
+    const topY = y - webH / 2;
+    const botY = y + webH / 2;
 
     ctx.save();
-    ctx.translate(x1 + 14, (y1 + y2) / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.textAlign = "center";
-    ctx.fillText(text, 0, 0);
-    ctx.restore();
-  } else { // Horizontal
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
     ctx.beginPath();
-    ctx.moveTo(x1, y1 - tick); ctx.lineTo(x1, y1 + tick);
-    ctx.moveTo(x2, y2 - tick); ctx.lineTo(x2, y2 + tick);
+    // Top stiffening lip
+    ctx.moveTo(x - flangeW - 6, topY + lipL);
+    ctx.lineTo(x - flangeW, topY);
+    // Top flange
+    ctx.lineTo(x, topY);
+    // Web
+    ctx.lineTo(x, botY);
+    // Bottom flange
+    ctx.lineTo(x + flangeW, botY);
+    // Bottom stiffening lip
+    ctx.lineTo(x + flangeW + 6, botY - lipL);
     ctx.stroke();
 
-    ctx.textAlign = "center";
-    ctx.fillText(text, (x1 + x2) / 2, y1 + 18);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 5. 2D Z-PURLIN & NESTING VIEW
-// ---------------------------------------------------------------------------
-let purlinCanvas, purlinCtx;
-let isNested = true;
-
-function initPurlinView() {
-  purlinCanvas = document.getElementById("purlin-canvas");
-  if (!purlinCanvas) return;
-  purlinCtx = purlinCanvas.getContext("2d");
-
-  const btn = document.getElementById("btn-toggle-nest");
-  if (btn) {
-    btn.addEventListener("click", () => {
-      isNested = !isNested;
-      btn.innerText = isNested ? "Explode Purlins View" : "Nest Purlins View";
-      drawPurlinView();
-    });
+    if (label) {
+      ctx.fillStyle = color;
+      ctx.font = '600 11px "Inter", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x, topY - 18);
+    }
+    ctx.restore();
   }
 
-  drawPurlinView();
-}
+  // Smooth nesting animation interpolation
+  const t = state.nestProgress / 100;
+  const sepX = (1 - t) * 115; // slides from 115px apart down to 7px nested gap
+  const sepY = (1 - t) * 0 + t * 5;
 
-function drawPurlinView() {
-  if (!purlinCtx) return;
-  const ctx = purlinCtx;
-  const w = purlinCanvas.width;
-  const h = purlinCanvas.height;
+  // Purlin A (Left bay)
+  strokeZ(-sepX / 2, 0, '#38bdf8', t < 0.7 ? 'Bay 1 Z-Purlin' : '');
+  // Purlin B (Right bay)
+  strokeZ(sepX / 2 + 7, -sepY, '#f59e0b', t < 0.7 ? 'Bay 2 Z-Purlin' : '');
 
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, w, h);
+  // Bolts when nested > 80%
+  if (t > 0.8) {
+    ctx.fillStyle = '#10b981';
+    ctx.font = '700 12px "Inter", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('NESTED CONTINUOUS LAP (BOLTED THROUGH WEB)', cx, cy - webH / 2 - 28);
 
-  // Draw 2 Sections: Left is Cross Section (8" / 9.5" depth); Right is Longitudinal Nesting
-  drawZCrossSection(ctx, 160, 260);
-  drawZNestingLongitudinal(ctx, 420, 260);
-}
-
-function drawZCrossSection(ctx, cx, cy) {
-  const depth = 180; // Represents 8" or 9.5" depth
-  const flange = 65;  // 2.5" to 3.0" flange
-  const lip = 20;     // Stiffening lip
-
-  ctx.strokeStyle = "#fbbf24";
-  ctx.lineWidth = 6;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-
-  // Draw "Z" Shape
-  ctx.beginPath();
-  // Top lip
-  ctx.moveTo(cx - flange + lip, cy - depth / 2 + lip);
-  ctx.lineTo(cx - flange, cy - depth / 2 + lip);
-  // Top Flange
-  ctx.lineTo(cx, cy - depth / 2);
-  // Web (Vertical Height)
-  ctx.lineTo(cx, cy + depth / 2);
-  // Bottom Flange
-  ctx.lineTo(cx + flange, cy + depth / 2);
-  // Bottom Lip
-  ctx.lineTo(cx + flange - lip, cy + depth / 2 - lip);
-  ctx.stroke();
-
-  // Dimension of Web Depth (8" or 9.5")
-  drawDimensionLine(ctx, cx - 25, cy + depth / 2, cx - 25, cy - depth / 2, "Depth d = 8.0\" or 9.5\"");
-
-  // Flange Dimension
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "12px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("Top Flange (Roof Screws)", cx - flange / 2, cy - depth / 2 - 18);
-  ctx.fillText("Bottom Flange (Truss Bolt)", cx + flange / 2, cy + depth / 2 + 25);
-
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "bold 14px sans-serif";
-  ctx.fillText("Cross-Section of a Z-Purlin", cx, cy + depth / 2 + 65);
-}
-
-function drawZNestingLongitudinal(ctx, startX, midY) {
-  const trussX = startX + 160;
-  const trussTopY = midY + 40;
-
-  // Draw Truss Top Chord Support (Orange Block)
-  ctx.fillStyle = "#334155";
-  ctx.fillRect(trussX - 30, trussTopY, 60, 25);
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(trussX - 30, trussTopY, 60, 25);
-
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "11px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("Truss Frame Node", trussX, trussTopY + 40);
-
-  // Purlin 1 (From Left Bay)
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 5;
-  const overlap = 70; // Represents 2.5 ft lap
-
-  const offset = isNested ? 0 : 35; // Exploded gap
-
-  // Left Purlin (comes from left, laps past truss)
-  ctx.beginPath();
-  ctx.moveTo(startX - 60, trussTopY - 10);
-  ctx.lineTo(trussX + overlap, trussTopY - 10);
-  ctx.stroke();
-
-  // Right Purlin (starts to left of truss, continues right)
-  ctx.strokeStyle = "#f87171";
-  ctx.beginPath();
-  ctx.moveTo(trussX - overlap, trussTopY - 10 - offset);
-  ctx.lineTo(startX + 350, trussTopY - 10 - offset);
-  ctx.stroke();
-
-  // Bolts connecting them over the support
-  if (isNested) {
-    ctx.fillStyle = "#fbbf24";
-    [-35, 0, 35].forEach(bx => {
+    // Draw two structural bolt indicators through web
+    [-webH * 0.25, webH * 0.25].forEach(by => {
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(trussX + bx, trussTopY - 10, 5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(cx - 16, cy + by);
+      ctx.lineTo(cx + 22, cy + by);
+      ctx.stroke();
     });
   }
 
-  // Annotations
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "bold 14px sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText(isNested ? "Continuous Nested Lap (Overlapped & Bolted)" : "Exploded View (Two 25' Purlins)", trussX + 30, midY - 60);
+  // Depth Dimension Line
+  const dimX = cx - sepX / 2 - flangeW - 44;
+  drawDimLine(ctx, dimX, cy - webH / 2, dimX, cy + webH / 2, `d = ${dInches}"`, '#38bdf8');
 
-  ctx.font = "12px sans-serif";
-  ctx.fillStyle = isNested ? "#4ade80" : "#fbbf24";
-  const stateDesc = isNested
-    ? "✓ Acts as one rigid 100' continuous beam across all 5 frames"
-    : "← Two individual 25' purlins slide inside each other at the joint";
-  ctx.fillText(stateDesc, trussX + 30, midY - 35);
-
-  // Overlap dimension
-  if (isNested) {
-    drawDimensionLine(ctx, trussX - overlap, trussTopY + 15, trussX + overlap, trussTopY + 15, "2 to 3 ft Overlap");
-  }
+  // Bottom moment comparison callout
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  const momentText = t > 0.8
+    ? 'Continuous Beam Action: Peak Moment reduced from wL²/8 → ~wL²/12 (~33-40% lighter!)'
+    : 'Simple Span Mode: Slide "Nesting" to see how two 25\' Z-purlins lock into a continuous beam';
+  ctx.fillText(momentText, cx, h - 26);
 }
+
+// ============================================================
+// UI SYNC & INTERACTIONS
+// ============================================================
+function updateUI() {
+  const m = getMetrics();
+  if (state.selectedFrame > m.frameCount) state.selectedFrame = Math.min(2, m.frameCount);
+
+  // Header & Sliders
+  document.getElementById('header-project-dim').innerHTML = `${state.span}' &times; ${m.length}' Warehouse`;
+  document.getElementById('val-span').textContent = `${state.span} ft`;
+  document.getElementById('val-bays').textContent = `${state.bays} bays`;
+  document.getElementById('val-bay-spacing').textContent = `${state.baySpacing} ft`;
+  document.getElementById('val-height').textContent = `${state.clearHeight} ft`;
+  document.getElementById('val-pitch').textContent = `${state.pitch} : 12`;
+  document.getElementById('val-purlin-depth').textContent = `${state.purlinDepth}"`;
+  document.getElementById('hud-int-count').textContent = m.interiorCount;
+
+  // KPIs
+  document.getElementById('kpi-area').innerHTML = `${m.area.toLocaleString()} ft&sup2;`;
+  document.getElementById('kpi-length').textContent = `${m.length} ft`;
+  document.getElementById('kpi-peak').textContent = `${m.peakDepth} ft`;
+  document.getElementById('kpi-frames').textContent = `${m.frameCount}`;
+
+  // Selected Frame Inspector
+  const f = state.selectedFrame;
+  const isEnd = (f === 1 || f === m.frameCount);
+  const tribW = isEnd ? state.baySpacing / 2 : state.baySpacing;
+  const tribArea = tribW * state.span;
+  const share = ((tribW / m.length) * 100).toFixed(1);
+
+  document.getElementById('insp-frame-id').textContent = `Frame ${f}`;
+  document.getElementById('insp-frame-pos').textContent = `${((f - 1) * state.baySpacing).toFixed(1)} ft`;
+  const typeBadge = document.getElementById('insp-frame-type');
+  typeBadge.textContent = isEnd ? 'Endwall' : 'Interior';
+  typeBadge.className = `badge-mini ${isEnd ? 'endwall' : ''}`;
+
+  const tribEl = document.getElementById('insp-frame-trib');
+  tribEl.textContent = `${tribW.toFixed(1)} ft`;
+  tribEl.className = `mono-val ${isEnd ? 'text-amber' : 'text-sky'}`;
+
+  document.getElementById('insp-frame-area').innerHTML = `${tribArea.toLocaleString()} ft&sup2;`;
+  document.getElementById('insp-frame-share').textContent = `${share}%`;
+  document.getElementById('insp-frame-note').textContent = isEnd
+    ? `Endwall frame carries half of one adjacent bay (${tribW.toFixed(1)}'). It carries half the roof gravity load of an interior frame, plus direct gable wind pressure.`
+    : `Carries half of Bay ${f - 1} (${(state.baySpacing / 2).toFixed(1)}') + half of Bay ${f} (${(state.baySpacing / 2).toFixed(1)}'). Interior frames take 2× the gravity load of endwall frames.`;
+
+  // Stiffness Meter (relative to 8" Z-purlin, scaling by d^3)
+  const relIx = Math.pow(state.purlinDepth / 8, 3);
+  document.getElementById('stiffness-val').innerHTML = `${relIx.toFixed(2)}&times;`;
+  const maxIx = Math.pow(12 / 8, 3);
+  document.getElementById('stiffness-bar').style.width = `${Math.min(100, (relIx / maxIx) * 100)}%`;
+
+  // Status bar
+  const econText = state.baySpacing === 25
+    ? "Bay Economy: Optimal (25' Sweet Spot)"
+    : state.baySpacing === 20
+      ? "Bay Economy: Conservative (More Frames)"
+      : "Bay Economy: Long-Span Purlins (Heavier Z)";
+  document.getElementById('status-economy').textContent = econText;
+  document.getElementById('status-purlins').textContent = `Purlin Lines: ${m.purlinLines} • Nodes/Truss: ${m.purlinLines}`;
+
+  // Contextual Concept Card
+  const conceptEl = document.getElementById('concept-content');
+  if (state.activeTab === '3d') {
+    conceptEl.innerHTML = `<h4>Load Path Overview</h4><p>Roof sheeting transfers gravity &amp; wind loads into <strong>Z-purlins</strong>, which bear directly on <strong>truss nodes</strong>, down the <strong>columns</strong>, and into the concrete piers. <strong>X-bracing</strong> resists lateral wind sway.</p>`;
+  } else if (state.activeTab === 'plan') {
+    conceptEl.innerHTML = `<h4>Tributary Width</h4><p>Each bay splits its roof weight equally between its left and right frames. That is why Interior Frames support <strong>${state.baySpacing}'</strong> of roof while Endwall Frames support <strong>${state.baySpacing / 2}'</strong>.</p>`;
+  } else if (state.activeTab === 'truss') {
+    conceptEl.innerHTML = `<h4>Golden Rule &amp; Uplift</h4><p>Place purlins directly over truss nodes to avoid local chord bending. Toggle <strong>Wind Uplift</strong> on the left to see how suction reverses forces—putting the bottom chord into compression!</p>`;
+  } else {
+    conceptEl.innerHTML = `<h4>Why Z-Shaped Purlins?</h4><p>Unlike C-channels, Z-purlins nest inside each other over interior frames. Bolting the 2–3 ft lap creates a <strong>continuous multi-span beam</strong>, cutting bending moment and deflection dramatically.</p>`;
+  }
+
+  // Redraw active viewport
+  if (state.activeTab === '3d') rebuild3DModel();
+  else if (state.activeTab === 'plan') drawPlan();
+  else if (state.activeTab === 'truss') drawTruss();
+  else if (state.activeTab === 'purlin') drawPurlin();
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('.view-tab').forEach(btn => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active);
+  });
+  document.querySelectorAll('.viewport-pane').forEach(pane => {
+    pane.classList.toggle('active', pane.id === `view-${tab}`);
+  });
+
+  // Contextual sidebar sections
+  document.getElementById('section-3d-layers').classList.toggle('hidden', tab !== '3d');
+  document.getElementById('section-truss-loads').classList.toggle('hidden', tab !== 'truss');
+  document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
+
+  updateUI();
+  if (tab === '3d') handleResize();
+}
+
+function handleResize() {
+  if (threeInitialized && state.activeTab === '3d') {
+    const container = document.getElementById('three-container');
+    if (container && container.clientWidth > 0) {
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    }
+  }
+  if (state.activeTab === 'plan') drawPlan();
+  if (state.activeTab === 'truss') drawTruss();
+  if (state.activeTab === 'purlin') drawPurlin();
+}
+
+// ============================================================
+// EVENT WIRING
+// ============================================================
+window.addEventListener('DOMContentLoaded', () => {
+  // Tabs
+  document.querySelectorAll('.view-tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Range sliders
+  document.getElementById('param-span').addEventListener('input', e => {
+    state.span = +e.target.value;
+    updateUI();
+  });
+  document.getElementById('param-bays').addEventListener('input', e => {
+    state.bays = +e.target.value;
+    updateUI();
+  });
+  document.getElementById('param-height').addEventListener('input', e => {
+    state.clearHeight = +e.target.value;
+    updateUI();
+  });
+
+  // Segmented controls
+  function bindSegmented(groupId, onSelect) {
+    const group = document.getElementById(groupId);
+    group.querySelectorAll('.seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        group.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        onSelect(btn.dataset.val);
+        updateUI();
+      });
+    });
+  }
+
+  bindSegmented('bay-spacing-group', val => { state.baySpacing = +val; });
+  bindSegmented('pitch-group', val => { state.pitch = +val; });
+  bindSegmented('purlin-depth-group', val => { state.purlinDepth = +val; });
+  bindSegmented('load-case-group', val => {
+    state.loadCase = val;
+    document.getElementById('load-case-note').innerHTML = val === 'gravity'
+      ? 'Downward dead &amp; snow loads put the top chord in <strong>compression</strong> and bottom chord in <strong>tension</strong>.'
+      : 'Severe wind suction pulls the roof UP, causing <strong>force reversal</strong>: the bottom chord goes into compression and can buckle without bracing!';
+  });
+
+  // 3D Layer toggles
+  ['trusses', 'purlins', 'bracing', 'roof', 'trib', 'slab'].forEach(key => {
+    document.getElementById(`toggle-${key}`).addEventListener('change', e => {
+      state.layers[key] = e.target.checked;
+      rebuild3DModel();
+    });
+  });
+
+  // Camera presets
+  document.querySelectorAll('.cam-btn').forEach(btn => {
+    btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
+  });
+
+  // Nesting slider & animation
+  const nestSlider = document.getElementById('param-nest');
+  nestSlider.addEventListener('input', e => {
+    state.nestProgress = +e.target.value;
+    document.getElementById('val-nest').textContent = `${state.nestProgress}%`;
+    drawPurlin();
+  });
+
+  document.getElementById('btn-animate-nest').addEventListener('click', () => {
+    const target = state.nestProgress < 50 ? 100 : 0;
+    const step = () => {
+      if (state.nestProgress === target) return;
+      state.nestProgress += target > state.nestProgress ? 4 : -4;
+      state.nestProgress = Math.max(0, Math.min(100, state.nestProgress));
+      nestSlider.value = state.nestProgress;
+      document.getElementById('val-nest').textContent = `${state.nestProgress}%`;
+      drawPurlin();
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+
+  // Reset button
+  document.getElementById('btn-reset-defaults').addEventListener('click', () => {
+    state.span = 60;
+    state.bays = 4;
+    state.baySpacing = 25;
+    state.clearHeight = 20;
+    state.pitch = 1;
+    state.purlinDepth = 9.5;
+    state.selectedFrame = 2;
+    document.getElementById('param-span').value = 60;
+    document.getElementById('param-bays').value = 4;
+    document.getElementById('param-height').value = 20;
+    document.querySelectorAll('#bay-spacing-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '25'));
+    document.querySelectorAll('#pitch-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '1'));
+    document.querySelectorAll('#purlin-depth-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '9.5'));
+    updateUI();
+    setCameraPreset('iso');
+  });
+
+  // Interactive Plan Canvas hover/click
+  const planCanvas = document.getElementById('plan-canvas');
+  function pickPlanFrame(e) {
+    if (!planBounds) return;
+    const rect = planCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const m = getMetrics();
+    const rel = (mx - planBounds.ox) / planBounds.drawW;
+    if (rel < -0.05 || rel > 1.05) return;
+    const nearest = Math.round(rel * state.bays) + 1;
+    const clamped = Math.max(1, Math.min(m.frameCount, nearest));
+    if (clamped !== state.selectedFrame) {
+      state.selectedFrame = clamped;
+      updateUI();
+    }
+  }
+  planCanvas.addEventListener('mousemove', pickPlanFrame);
+  planCanvas.addEventListener('click', pickPlanFrame);
+
+  window.addEventListener('resize', handleResize);
+
+  // Boot
+  initThree();
+  updateUI();
+});
