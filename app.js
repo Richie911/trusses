@@ -33,6 +33,13 @@ const state = {
   s6WeldSize: 0.1875,        // inches (3/16" = 0.1875)
   s6BoltDia: '3/4',          // inches ('5/8', '3/4', '7/8')
   s6CapThk: 0.75,            // inches (1/2"=0.5, 3/4"=0.75, 1.0"=1.0)
+  // Stage 7: Bill of Materials (BOM), Steel Tonnage & Cost Take-Off
+  s7RegionMult: 1.0,         // 0.90 Midwest, 1.00 US Avg, 1.25 Coastal
+  s7PrimRate: 3800,          // $/ton fabricated primary steel
+  s7SecRate: 2600,           // $/ton secondary cold-formed steel
+  s7ConcRate: 285,           // $/CY ready-mix + rebar + placement
+  s7ErectRate: 1050,         // $/ton crane + ironworker crew
+  s7IncludeSlab: true,       // include 6" reinforced slab-on-grade
   layers: {
     trusses: true,
     purlins: true,
@@ -1212,6 +1219,276 @@ function drawStage3Deflection(c3) {
 }
 
 // ============================================================
+// STAGE 7: BILL OF MATERIALS (BOM), STEEL TONNAGE & COST ENGINE
+// ============================================================
+const HSS_PLF = {
+  '4x4x1/4': 12.21, '4x4x3/16': 9.42, '5x5x3/16': 11.97,
+  '3x3x3/16': 6.87, '2.5x2.5x3/16': 5.59, '3x3x1/8': 4.75
+};
+const COL_PLF = { 'W12x26': 26.0, 'W10x33': 33.0, 'W8x24': 24.0 };
+const ROD_PLF = { '5/8': 1.04, '3/4': 1.50, '7/8': 2.04, '1': 2.67 };
+
+function computeStage7() {
+  const m = getMetrics();
+  const c3 = computeStage3();
+  const s5 = computeStage5();
+  const mult = state.s7RegionMult;
+
+  const primRate = state.s7PrimRate * mult;
+  const secRate = state.s7SecRate * mult;
+  const concRate = state.s7ConcRate * mult;
+  const erectRate = state.s7ErectRate * mult;
+
+  // 1. Primary Structural Steel (Trusses + Columns)
+  const topPlf = HSS_PLF[state.s4Top] || 12.21;
+  const botPlf = HSS_PLF[state.s4Bot] || 9.42;
+  const webPlf = HSS_PLF[state.s4Web] || 5.59;
+  const colPlf = COL_PLF[state.s5Col] || 26.0;
+  const rodPlf = ROD_PLF[state.s5Rod] || 2.04;
+
+  // Truss top chords (sloped length * 2 halves * frameCount)
+  const halfSlopeLen = Math.hypot(state.span / 2, m.roofRise);
+  const topChordLf = m.frameCount * 2 * halfSlopeLen;
+  const topChordLbs = topChordLf * topPlf;
+
+  // Truss bottom chords (flat span * frameCount)
+  const botChordLf = m.frameCount * state.span;
+  const botChordLbs = botChordLf * botPlf;
+
+  // Truss webs (sum of actual vertical + diagonal lengths per truss)
+  const dz = state.span / m.panels;
+  let webLfPerTruss = 0;
+  for (let i = 0; i <= m.panels; i++) {
+    const z = -state.span / 2 + i * dz;
+    const hHere = m.peakDepth - (Math.abs(z) / (state.span / 2)) * m.roofRise;
+    if (i > 0 && i < m.panels) webLfPerTruss += hHere;
+    if (i < m.panels) {
+      const nextZ = z + dz;
+      const hNext = m.peakDepth - (Math.abs(nextZ) / (state.span / 2)) * m.roofRise;
+      const diagH = i < m.panels / 2 ? hNext : hHere;
+      webLfPerTruss += Math.hypot(dz, diagH);
+    }
+  }
+  const webLf = m.frameCount * webLfPerTruss;
+  const webLbs = webLf * webPlf;
+
+  const trussLbs = topChordLbs + botChordLbs + webLbs;
+
+  // Perimeter Columns (2 per frame * (clearHeight + eaveDepth))
+  const colCount = m.frameCount * 2;
+  const colLenEach = state.clearHeight + m.eaveDepth;
+  const colLf = colCount * colLenEach;
+  const colLbs = colLf * colPlf;
+
+  // Misc Steel: X-Bracing Rods, Base/Cap Plates, Purlin Clips, Fly Braces, 8% Connection Allowance
+  const bracedBays = state.bays === 1 ? 1 : 2;
+  const wallBraceLen = Math.hypot(state.baySpacing, state.clearHeight);
+  const roofBraceLen = Math.hypot(state.baySpacing, halfSlopeLen);
+  const rodLf = bracedBays * (4 * wallBraceLen + 4 * roofBraceLen);
+  const rodLbs = rodLf * rodPlf;
+
+  const basePlateLbs = colCount * 41.7; // 14"x14"x3/4" A36
+  const capPlateLbs = colCount * (10 * 14 * state.s6CapThk * 0.2836);
+  const purlinClipCount = m.frameCount * m.purlinLines;
+  const purlinClipLbs = purlinClipCount * 3.9;
+  const flyBraceLbs = state.s4Braced ? (m.frameCount * Math.floor(state.span / 15) * 2 * 22) : 0;
+  const connAllowanceLbs = (trussLbs + colLbs) * 0.08;
+  const miscLbs = rodLbs + basePlateLbs + capPlateLbs + purlinClipLbs + flyBraceLbs + connAllowanceLbs;
+
+  const primaryLbs = trussLbs + colLbs + miscLbs;
+  const primaryTons = primaryLbs / 2000;
+
+  // 2. Secondary Cold-Formed Steel (Roof Z-Purlins + Wall Girts + Eave Struts)
+  const lapAddFt = state.s3Cont === 'continuous' ? m.interiorCount * 3.5 : 0;
+  const purlinLf = m.purlinLines * (m.length + lapAddFt);
+  const purlinLbs = purlinLf * c3.sec.wt;
+
+  const girtLines = Math.max(3, Math.round(state.clearHeight / 5));
+  const perimeterFt = 2 * m.length + 2 * state.span;
+  const girtLf = girtLines * perimeterFt;
+  const girtLbs = girtLf * Z_CATALOG['8'].wt; // Z8x14ga standard wall girts (4.2 plf)
+
+  const eaveStrutLf = 2 * m.length;
+  const eaveStrutLbs = eaveStrutLf * 6.2;
+
+  const secondaryLbs = purlinLbs + girtLbs + eaveStrutLbs;
+  const secondaryTons = secondaryLbs / 2000;
+
+  const totalSteelLbs = primaryLbs + secondaryLbs;
+  const totalSteelTons = totalSteelLbs / 2000;
+  const steelPsf = totalSteelLbs / m.area;
+
+  // 3. Concrete & Rebar (Spread Footings + Piers + Optional 6" Slab-on-Grade)
+  const footingFt3Each = (s5.B * s5.B * 1.5) + (1.5 * 1.5 * 1.1);
+  const footingCy = (colCount * footingFt3Each) / 27;
+  const slabCy = state.s7IncludeSlab ? ((m.area * 0.5) / 27) * 1.05 : 0; // 6" slab + 5% waste
+  const totalConcreteCy = footingCy + slabCy;
+  const rebarLbs = footingCy * 115 + slabCy * 45;
+
+  // 4. Cost Breakdown (USD)
+  const primaryCost = primaryTons * primRate;
+  const secondaryCost = secondaryTons * secRate;
+  const concreteCost = totalConcreteCy * concRate;
+  const erectionCost = totalSteelTons * erectRate;
+  const totalCost = primaryCost + secondaryCost + concreteCost + erectionCost;
+  const costPerSqFt = totalCost / m.area;
+
+  // Structured BOM rows for Table & CSV Export
+  const rows = [
+    { cat: 'primary', catLabel: 'Primary', item: `Truss Top Chords (HSS ${state.s4Top})`, qty: `${Math.round(topChordLf).toLocaleString()} LF`, unit: `${topPlf.toFixed(2)} plf`, total: `${Math.round(topChordLbs).toLocaleString()} lb`, cost: (topChordLbs / 2000) * primRate },
+    { cat: 'primary', catLabel: 'Primary', item: `Truss Bottom Chords (HSS ${state.s4Bot})`, qty: `${Math.round(botChordLf).toLocaleString()} LF`, unit: `${botPlf.toFixed(2)} plf`, total: `${Math.round(botChordLbs).toLocaleString()} lb`, cost: (botChordLbs / 2000) * primRate },
+    { cat: 'primary', catLabel: 'Primary', item: `Truss Webs — Vert & Diag (HSS ${state.s4Web})`, qty: `${Math.round(webLf).toLocaleString()} LF`, unit: `${webPlf.toFixed(2)} plf`, total: `${Math.round(webLbs).toLocaleString()} lb`, cost: (webLbs / 2000) * primRate },
+    { cat: 'primary', catLabel: 'Primary', item: `Perimeter Columns (${s5.col.name}, A992)`, qty: `${colCount} ea (${Math.round(colLf)} LF)`, unit: `${colPlf.toFixed(1)} plf`, total: `${Math.round(colLbs).toLocaleString()} lb`, cost: (colLbs / 2000) * primRate },
+    { cat: 'secondary', catLabel: 'Secondary', item: `Roof Z-Purlins (${c3.sec.name}, ${state.s3Cont === 'continuous' ? "3.5' Lap" : 'Simple'})`, qty: `${Math.round(purlinLf).toLocaleString()} LF`, unit: `${c3.sec.wt.toFixed(1)} plf`, total: `${Math.round(purlinLbs).toLocaleString()} lb`, cost: (purlinLbs / 2000) * secRate },
+    { cat: 'secondary', catLabel: 'Secondary', item: `Wall Girts (Z8×14ga, ${girtLines} Lines) & Eave Struts`, qty: `${Math.round(girtLf + eaveStrutLf).toLocaleString()} LF`, unit: `4.2–6.2 plf`, total: `${Math.round(girtLbs + eaveStrutLbs).toLocaleString()} lb`, cost: ((girtLbs + eaveStrutLbs) / 2000) * secRate },
+    { cat: 'misc', catLabel: 'Misc Steel', item: `X-Bracing (${s5.rod.name}), Plates, Clips & Welds`, qty: `${Math.round(rodLf)} LF + ${colCount} Sets`, unit: `8% + Hardware`, total: `${Math.round(miscLbs).toLocaleString()} lb`, cost: (miscLbs / 2000) * primRate },
+    { cat: 'concrete', catLabel: 'Concrete', item: `Spread Footings (${s5.B.toFixed(1)}'×${s5.B.toFixed(1)}'×1.5') & Piers`, qty: `${colCount} Footings`, unit: `${(footingFt3Each / 27).toFixed(2)} CY/ea`, total: `${footingCy.toFixed(1)} CY`, cost: footingCy * concRate }
+  ];
+  if (state.s7IncludeSlab) {
+    rows.push({
+      cat: 'concrete', catLabel: 'Concrete', item: `6" Reinforced Slab-on-Grade (4,000 psi + #4 Mat)`, qty: `${m.area.toLocaleString()} ft²`, unit: `0.5 ft + 5%`, total: `${slabCy.toFixed(1)} CY`, cost: slabCy * concRate
+    });
+  }
+  rows.push({
+    cat: 'labor', catLabel: 'Erection', item: `Crane Rental, Ironworker Crew & Torque QA`, qty: `${totalSteelTons.toFixed(2)} Tons`, unit: `$${Math.round(erectRate).toLocaleString()}/ton`, total: `Field Labor`, cost: erectionCost
+  });
+
+  return {
+    m, primRate, secRate, concRate, erectRate,
+    trussLbs, colLbs, miscLbs, primaryLbs, primaryTons,
+    purlinLbs, girtLbs: girtLbs + eaveStrutLbs, secondaryLbs, secondaryTons,
+    totalSteelLbs, totalSteelTons, steelPsf,
+    footingCy, slabCy, totalConcreteCy, rebarLbs,
+    primaryCost, secondaryCost, concreteCost, erectionCost, totalCost, costPerSqFt,
+    rows
+  };
+}
+
+function drawStage7Charts() {
+  const s7 = computeStage7();
+  const prep = prepCanvas('s7-chart-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  // LEFT HALF: Steel Tonnage Breakdown Horizontal Bar Chart
+  const leftW = w * 0.50;
+  const padL = 22;
+  const topY = 26;
+
+  ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('STEEL TONNAGE BY SYSTEM (LBS & TONS)', padL, topY);
+
+  const bars = [
+    { label: 'HSS Roof Trusses', lbs: s7.trussLbs, color: '#38bdf8' },
+    { label: 'Z-Purlins & Wall Girts', lbs: s7.secondaryLbs, color: '#10b981' },
+    { label: 'Perimeter W-Columns', lbs: s7.colLbs, color: '#818cf8' },
+    { label: 'Bracing, Plates & Misc', lbs: s7.miscLbs, color: '#f59e0b' }
+  ];
+  const maxLbs = Math.max(...bars.map(b => b.lbs), 1);
+  const barAreaW = leftW - padL - 120;
+  const rowGap = Math.min(36, (h - 85) / 4.2);
+
+  bars.forEach((b, i) => {
+    const y = topY + 22 + i * rowGap;
+    const bw = (b.lbs / maxLbs) * barAreaW;
+    const pct = (b.lbs / s7.totalSteelLbs) * 100;
+
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10.5px "Inter", sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText(b.label, padL, y);
+
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.75)';
+    ctx.fillRect(padL, y + 5, barAreaW, 11);
+    ctx.fillStyle = b.color;
+    ctx.fillRect(padL, y + 5, Math.max(4, bw), 11);
+
+    ctx.fillStyle = '#f1f5f9'; ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillText(`${(b.lbs / 2000).toFixed(2)}t (${pct.toFixed(0)}%)`, padL + barAreaW + 8, y + 14);
+  });
+
+  // Steel Intensity Benchmark Footer on Left Half
+  const footY = h - 18;
+  ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`Rebar Est: ${Math.round(s7.rebarLbs).toLocaleString()} lbs • US Industrial Norm: 4.5–7.5 lbs/ft²`, padL, footY);
+
+  // RIGHT HALF: Commercial Cost Breakdown Donut Chart
+  const donutCx = w * 0.66;
+  const donutCy = h * 0.54;
+  const outerR = Math.min(h * 0.36, w * 0.13);
+  const innerR = outerR * 0.60;
+
+  ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('STRUCTURAL SHELL COST SHARE', w * 0.54, topY);
+
+  const slices = [
+    { label: 'Primary Steel', val: s7.primaryCost, color: '#38bdf8' },
+    { label: 'Secondary Steel', val: s7.secondaryCost, color: '#10b981' },
+    { label: 'Concrete & Rebar', val: s7.concreteCost, color: '#94a3b8' },
+    { label: 'Crane & Erection', val: s7.erectionCost, color: '#a855f7' }
+  ];
+
+  let startAng = -Math.PI / 2;
+  slices.forEach(sl => {
+    const frac = sl.val / Math.max(1, s7.totalCost);
+    const sweep = frac * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(donutCx, donutCy, outerR, startAng, startAng + sweep);
+    ctx.arc(donutCx, donutCy, innerR, startAng + sweep, startAng, true);
+    ctx.closePath();
+    ctx.fillStyle = sl.color;
+    ctx.fill();
+    startAng += sweep;
+  });
+
+  // Center Total Callout inside Donut
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f1f5f9'; ctx.font = '700 13px "JetBrains Mono", monospace';
+  ctx.fillText(`$${Math.round(s7.totalCost / 1000)}k`, donutCx, donutCy - 1);
+  ctx.fillStyle = '#fbbf24'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+  ctx.fillText(`$${s7.costPerSqFt.toFixed(2)}/ft²`, donutCx, donutCy + 13);
+
+  // Donut Legend on Far Right
+  const legX = donutCx + outerR + 18;
+  slices.forEach((sl, i) => {
+    const ly = donutCy - 36 + i * 24;
+    const pct = Math.round((sl.val / Math.max(1, s7.totalCost)) * 100);
+    ctx.fillStyle = sl.color;
+    ctx.fillRect(legX, ly - 8, 9, 9);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10px "Inter", sans-serif';
+    ctx.fillText(sl.label, legX + 14, ly);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.fillText(`$${Math.round(sl.val).toLocaleString()} (${pct}%)`, legX + 14, ly + 11);
+  });
+}
+
+function exportBomCsv() {
+  const s7 = computeStage7();
+  const header = ['Category', 'Item & Specification', 'Quantity', 'Unit Weight/Vol', 'Total Quantity', 'Estimated Cost (USD)'];
+  const lines = [header.join(',')];
+  s7.rows.forEach(r => {
+    lines.push([
+      `"${r.catLabel}"`,
+      `"${r.item.replace(/"/g, '""')}"`,
+      `"${r.qty}"`,
+      `"${r.unit}"`,
+      `"${r.total}"`,
+      r.cost.toFixed(2)
+    ].join(','));
+  });
+  lines.push(`"TOTAL","${state.span}ft x ${s7.m.length}ft Warehouse (${s7.m.area} sq ft)","${s7.totalSteelTons.toFixed(2)} Tons Steel","${s7.totalConcreteCy.toFixed(1)} CY Concrete","${s7.steelPsf.toFixed(2)} lbs/sq ft",${s7.totalCost.toFixed(2)}`);
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `StructLab_BOM_${state.span}x${s7.m.length}_Warehouse.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// ============================================================
 // STAGE 6: CONNECTIONS & JOINT DETAILING (AISC 360-16 CH. J & K)
 // ============================================================
 const BOLT_SPECS = {
@@ -1227,39 +1504,45 @@ function computeStage6() {
   const tw = state.s6WeldSize; // weld leg size (inches)
   const capThk = state.s6CapThk; // cap plate thickness (inches)
 
-  // 1. Fillet Weld Check at HSS Web-to-Chord (E70XX Electrodes, Fexx = 70 ksi)
+  // 1. Fillet Weld Check at Angled HSS Web-to-Chord (E70XX Electrodes, Fexx = 70 ksi)
   // AISC Section J2.4: ASD Allowable weld shear strength = 0.30 * 70 ksi * (0.707 * tw) = 14.85 * tw (kips/linear inch)
+  const m = getMetrics();
+  const panelLen = state.span / m.panels;
+  const diagAngle = Math.atan2(m.eaveDepth + (m.roofRise / (m.panels / 2)), panelLen);
+  const sinTheta = Math.max(0.35, Math.sin(diagAngle));
+
   const weldUnitCap = 14.85 * tw; // ASD kip/in (e.g. 3/16" -> 2.784 kip/in)
   const bb = parseFloat(state.s4Web.split('x')[0]) || 2.5;
-  const webForce = Math.abs(s4.endDiagMag); // kips (peak shear diagonal demand ~ 25.0 kips)
-  const totalWeldLength = 4 * bb; // inches (e.g. 4 * 2.5 = 10.0 in around perimeter)
+  const webForce = Math.abs(s4.endDiagMag); // kips (axial demand in end diagonal)
+  // Angled HSS branch perimeter along chord face = 2*bb (transverse) + 2*(bb / sinTheta) (sloped sides), capped by AISC K5 effective length factor (0.90)
+  const totalWeldLength = (2 * bb + 2 * (bb / sinTheta)) * 0.90; // inches (~13.4 in for 2.5" HSS @ 30 deg)
   const weldTotalCap = weldUnitCap * totalWeldLength; // kips
   const weldDemandUnit = webForce / totalWeldLength; // kip/in
   const weldRatio = webForce / Math.max(0.01, weldTotalCap);
 
-  // 2. AISC Chapter K2: Rectangular HSS-to-HSS Welded Connections
+  // 2. AISC Chapter K2: Rectangular HSS-to-HSS Welded K-Connections
   const B = parseFloat(state.s4Top.split('x')[0]) || 4.0;
   const chordT = (state.s4Top.includes('1/4') ? 0.233 : 0.174);
   const beta = bb / B; // width ratio: 2.5 / 4.0 = 0.625
+  const gamma = B / (2 * chordT); // chord wall slenderness B / (2t)
   const FyChord = 50.0; // ksi (ASTM A500 Grade C)
   const Omega = 1.67; // ASD safety factor for Chapter K
 
-  // Limit State 1: Chord Wall Plastification (AISC Eq. K2-1, applies when beta <= 0.85):
-  const eta = bb / B;
-  const term1 = (2 * eta) / (1 - beta);
-  const term2 = 4 / Math.sqrt(Math.max(0.01, 1 - beta));
-  const Pn_plast_nominal = FyChord * Math.pow(chordT, 2) * (term1 + term2);
-  const Pn_plast_asd = Pn_plast_nominal / Omega; // allowable capacity (kips)
+  // Limit State 1: Chord Wall Plastification (AISC Table K2.2 Gapped K-Connection):
+  // P_n * sin(theta) = Fy * t^2 * 9.8 * beta_eff * sqrt(gamma) * Qf -> P_n = (...) / sin(theta)
+  const Pn_plast_nominal = (FyChord * Math.pow(chordT, 2) * 9.8 * beta * Math.sqrt(gamma)) / sinTheta;
+  const Pn_plast_asd = Pn_plast_nominal / Omega; // allowable axial branch capacity (kips)
   const plastRatio = webForce / Math.max(0.01, Pn_plast_asd);
 
-  // Limit State 2: Punching Shear of Chord Face (AISC Eq. K2-2)
+  // Limit State 2: Punching Shear of Chord Face (AISC Table K2.2)
+  // Perpendicular force component V = webForce * sinTheta acts on chord wall shear perimeter
   const shearArea = totalWeldLength * chordT; // in^2
-  const shearDemandKsi = webForce / Math.max(0.01, shearArea);
+  const shearDemandKsi = (webForce * sinTheta) / Math.max(0.01, shearArea);
   const shearCapKsi = (0.60 * FyChord) / Omega; // 0.60 * 50 / 1.67 = 17.96 ksi
   const punchRatio = shearDemandKsi / shearCapKsi;
 
   // 3. Truss-to-Column Seating (AISC Chapter J3):
-  const reactionR = s4.endReaction; // kips (15.75 kips)
+  const reactionR = Math.abs(s4.reactionKips); // kips (15.75 kips gravity, 6.3 kips uplift)
   const boltCount = 4;
   const boltGroupShearCap = boltCount * bolt.shearCap;
   const boltRatio = reactionR / boltGroupShearCap;
@@ -1370,10 +1653,10 @@ function drawStage6JointDetail(s6) {
 
     // Callouts & Dimensions
     ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
-    ctx.fillText('DIAGONAL HSS 2.5×2.5×3/16', cx + 75, chordY - 85);
-    ctx.fillText('VERTICAL HSS 2.5×2.5×3/16', cx - vertW / 2, 28);
+    ctx.fillText(`DIAGONAL HSS ${state.s4Web}`, cx + 75, chordY - 85);
+    ctx.fillText(`VERTICAL HSS ${state.s4Web}`, cx - vertW / 2, 28);
     ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillText(`CHORD: HSS 4×4×1/4 (Fy = 50 ksi, β = 0.625)`, cx - chordW / 2 + 10, chordY + chordH + 18);
+    ctx.fillText(`CHORD: HSS ${state.s4Top} (Fy = 50 ksi, β = ${s6.beta.toFixed(3)})`, cx - chordW / 2 + 10, chordY + chordH + 18);
 
     // Right Side Spec Summary Table
     const tx = w * 0.74;
@@ -1384,7 +1667,8 @@ function drawStage6JointDetail(s6) {
     ctx.fillText(`• Electrode:    E70XX (70 ksi)`, tx, 68);
     ctx.fillText(`• Unit Cap:     ${s6.weldUnitCap.toFixed(2)} kip/in`, tx, 86);
     ctx.fillText(`• Demand:       ${s6.weldDemandUnit.toFixed(2)} kip/in`, tx, 104);
-    ctx.fillText(`• Weld Status:  ${(s6.weldRatio * 100).toFixed(1)}% SAFE`, tx, 122);
+    ctx.fillStyle = s6.weldRatio <= 1.0 ? '#34d399' : '#f87171';
+    ctx.fillText(`• Weld Status:  ${(s6.weldRatio * 100).toFixed(1)}% ${s6.weldRatio <= 1.0 ? 'SAFE' : 'FAIL'}`, tx, 122);
     ctx.fillStyle = '#34d399';
     ctx.fillText(`• Direct Weld (No Gusset)`, tx, 140);
 
@@ -1446,7 +1730,7 @@ function drawStage6JointDetail(s6) {
     });
 
     ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
-    ctx.fillText('TRUSS BOTTOM CHORD (HSS 4×4)', cx - trussW / 2, capY - trussH - 10);
+    ctx.fillText(`TRUSS BOTTOM CHORD (HSS ${state.s4Bot})`, cx - trussW / 2, capY - trussH - 10);
     ctx.fillText(`COLUMN CAP: ${s6.capThk.toFixed(2)}" A36 STIFFENED`, cx - capW / 2, capY + capH + 60);
 
     const tx = w * 0.74;
@@ -1456,8 +1740,10 @@ function drawStage6JointDetail(s6) {
     ctx.fillText(`• End Reaction: ${s6.reactionR.toFixed(1)} kips`, tx, 50);
     ctx.fillText(`• Bolts:        (4) ${s6.bolt.name}`, tx, 68);
     ctx.fillText(`• Group Cap:    ${s6.boltGroupShearCap.toFixed(1)} kips`, tx, 86);
-    ctx.fillText(`• Bolt Util:    ${(s6.boltRatio * 100).toFixed(1)}% SAFE`, tx, 104);
-    ctx.fillText(`• Cap Bending:  ${(s6.capRatio * 100).toFixed(1)}% SAFE`, tx, 122);
+    ctx.fillStyle = s6.boltRatio <= 1.0 ? '#34d399' : '#f87171';
+    ctx.fillText(`• Bolt Util:    ${(s6.boltRatio * 100).toFixed(1)}% ${s6.boltRatio <= 1.0 ? 'SAFE' : 'FAIL'}`, tx, 104);
+    ctx.fillStyle = s6.capRatio <= 1.0 ? '#34d399' : '#f87171';
+    ctx.fillText(`• Cap Bending:  ${(s6.capRatio * 100).toFixed(1)}% ${s6.capRatio <= 1.0 ? 'SAFE' : 'FAIL'}`, tx, 122);
     ctx.fillStyle = '#38bdf8';
     ctx.fillText(`• Thermal Slot: ${s6.bolt.slotL} Stroke`, tx, 140);
 
@@ -1516,7 +1802,7 @@ function drawStage6JointDetail(s6) {
     ctx.textAlign = 'left'; ctx.fillStyle = '#38bdf8'; ctx.font = '700 11px "Inter", sans-serif';
     ctx.fillText('PURLIN CLIP: L4×3×1/4 (SHOP WELDED)', cx - 80, topY - clipH - 32);
     ctx.fillStyle = '#10b981';
-    ctx.fillText('3.5\' NESTED Z9.5×14ga PURLIN LAP', cx + 22, topY - clipH + 10);
+    ctx.fillText(`3.5' NESTED Z${state.purlinDepth}×14ga PURLIN LAP`, cx + 22, topY - clipH + 10);
     ctx.fillStyle = '#f59e0b';
     ctx.fillText('(2) 5/8" A325 CLAMP BOLTS', cx + 22, topY - 24);
 
@@ -1540,8 +1826,8 @@ function drawStage6LimitStates(s6) {
   const { ctx, w, h } = prep;
 
   const colW = (w - 60) / 3;
-  const topY = 40;
-  const panelH = h - 60;
+  const topY = 14;
+  const panelH = h - 24;
 
   const states = [
     {
@@ -1550,7 +1836,7 @@ function drawStage6LimitStates(s6) {
       demand: `P_demand = ${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)} kips`,
       cap: `P_allow = ${s6.Pn_plast_asd.toFixed(1)} kips`,
       ratio: s6.plastRatio,
-      desc: 'Bending of top chord face under branch tension/compression. Prevented by thick 1/4" wall.',
+      desc: `Flexural bending of chord wall (t = ${s6.chordT}") under diagonal branch force.`,
       color: '#38bdf8'
     },
     {
@@ -1559,7 +1845,7 @@ function drawStage6LimitStates(s6) {
       demand: `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi`,
       cap: `F_v = ${s6.shearCapKsi.toFixed(1)} ksi`,
       ratio: s6.punchRatio,
-      desc: 'Shear tear-out around branch perimeter. Governs when branch width ratio β < 0.85.',
+      desc: `Shear tear-out around branch perimeter (β = ${s6.beta.toFixed(2)} ≤ 0.85).`,
       color: '#10b981'
     },
     {
@@ -1568,7 +1854,7 @@ function drawStage6LimitStates(s6) {
       demand: `Demand = ${s6.weldDemandUnit.toFixed(2)} kip/in`,
       cap: `Cap = ${s6.weldUnitCap.toFixed(2)} kip/in`,
       ratio: s6.weldRatio,
-      desc: `${s6.weldSizeFrac} E70XX fillet weld along all 4 faces (10.0" total perimeter).`,
+      desc: `${s6.weldSizeFrac} E70XX fillet weld around all 4 faces (${s6.totalWeldLength.toFixed(1)}" total).`,
       color: '#f59e0b'
     }
   ];
@@ -1582,54 +1868,56 @@ function drawStage6LimitStates(s6) {
     ctx.strokeRect(x, topY, colW, panelH);
 
     ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11px "Inter", sans-serif'; ctx.textAlign = 'left';
-    ctx.fillText(st.title, x + 10, topY + 22);
+    ctx.fillText(st.title, x + 10, topY + 20);
     ctx.fillStyle = st.color; ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillText(st.code, x + 10, topY + 38);
+    ctx.fillText(st.code, x + 10, topY + 35);
 
     const gx = x + colW / 2;
-    const gy = topY + 85;
+    const gy = topY + 72;
     ctx.save();
     if (i === 0) {
-      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 40, gy, 80, 24);
-      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5; ctx.strokeRect(gx - 40, gy, 80, 24);
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 38, gy, 76, 22);
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5; ctx.strokeRect(gx - 38, gy, 76, 22);
       ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(gx - 35, gy); ctx.quadraticCurveTo(gx, gy + 12, gx + 35, gy); ctx.stroke();
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath(); ctx.moveTo(gx, gy - 20); ctx.lineTo(gx, gy); ctx.stroke();
-      ctx.lineTo(gx - 4, gy - 6); ctx.lineTo(gx + 4, gy - 6); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(gx - 33, gy); ctx.quadraticCurveTo(gx, gy + 11, gx + 33, gy); ctx.stroke();
+      ctx.strokeStyle = '#ef4444'; ctx.fillStyle = '#ef4444'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(gx, gy - 18); ctx.lineTo(gx, gy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx - 4, gy - 6); ctx.lineTo(gx + 4, gy - 6); ctx.closePath(); ctx.fill();
     } else if (i === 1) {
-      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 10, 72, 34);
-      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 10, 72, 34);
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 10, 72, 32);
+      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 10, 72, 32);
       ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2; ctx.setLineDash([3, 2]);
-      ctx.strokeRect(gx - 20, gy - 2, 40, 20); ctx.setLineDash([]);
+      ctx.strokeRect(gx - 20, gy - 3, 40, 18); ctx.setLineDash([]);
       ctx.fillStyle = '#34d399'; ctx.font = '500 8.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
-      ctx.fillText('Shear Perimeter', gx, gy + 12);
+      ctx.fillText('Shear Perimeter', gx, gy + 10);
     } else {
-      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 4, 72, 28);
-      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 4, 72, 28);
+      ctx.fillStyle = '#1e293b'; ctx.fillRect(gx - 36, gy - 4, 72, 26);
+      ctx.strokeStyle = '#64748b'; ctx.strokeRect(gx - 36, gy - 4, 72, 26);
       ctx.fillStyle = '#f59e0b';
       ctx.beginPath(); ctx.moveTo(gx - 18, gy - 4); ctx.lineTo(gx - 26, gy - 4); ctx.lineTo(gx - 18, gy - 12); ctx.closePath(); ctx.fill();
       ctx.beginPath(); ctx.moveTo(gx + 18, gy - 4); ctx.lineTo(gx + 26, gy - 4); ctx.lineTo(gx + 18, gy - 12); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#f1f5f9'; ctx.fillRect(gx - 18, gy - 24, 36, 20);
+      ctx.fillStyle = '#f1f5f9'; ctx.fillRect(gx - 18, gy - 22, 36, 18);
     }
     ctx.restore();
 
-    const barY = topY + 130;
+    const barY = topY + 108;
     const barW = colW - 20;
     const pct = Math.round(st.ratio * 100);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-    ctx.fillRect(x + 10, barY, barW, 8);
+    ctx.fillRect(x + 10, barY, barW, 7);
     ctx.fillStyle = st.ratio <= 1.0 ? '#10b981' : '#ef4444';
-    ctx.fillRect(x + 10, barY, Math.min(barW, (st.ratio * barW)), 8);
+    ctx.fillRect(x + 10, barY, Math.min(barW, (st.ratio * barW)), 7);
 
-    ctx.textAlign = 'left'; ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11px "JetBrains Mono", monospace';
-    ctx.fillText(`Util: ${pct}% (${st.ratio <= 1.0 ? 'SAFE' : 'FAIL'})`, x + 10, barY + 22);
+    ctx.textAlign = 'left'; ctx.fillStyle = st.ratio <= 1.0 ? '#f1f5f9' : '#fca5a5'; ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillText(`Util: ${pct}% (${st.ratio <= 1.0 ? 'SAFE' : 'FAIL'})`, x + 10, barY + 21);
     ctx.fillStyle = '#94a3b8'; ctx.font = '500 9.5px "JetBrains Mono", monospace';
-    ctx.fillText(st.demand, x + 10, barY + 36);
-    ctx.fillText(st.cap, x + 10, barY + 48);
+    ctx.fillText(st.demand, x + 10, barY + 34);
+    ctx.fillText(st.cap, x + 10, barY + 46);
 
-    ctx.fillStyle = '#64748b'; ctx.font = '400 9px "Inter", sans-serif';
-    wrapText(ctx, st.desc, x + 10, barY + 64, colW - 20, 12);
+    if (panelH > 175) {
+      ctx.fillStyle = '#64748b'; ctx.font = '400 9px "Inter", sans-serif';
+      wrapText(ctx, st.desc, x + 10, barY + 60, colW - 20, 12);
+    }
   });
 }
 
@@ -1833,6 +2121,7 @@ function exportCalculationReport() {
   const s4 = computeStage4();
   const s5 = computeStage5();
   const s6 = computeStage6();
+  const s7 = computeStage7();
   const win = window.open('', '_blank', 'width=920,height=780');
   if (!win) return;
 
@@ -1898,6 +2187,16 @@ function exportCalculationReport() {
     <tr><td>HSS Punching Shear (K2-2)</td><td class="mono">Perimeter L = ${s6.totalWeldLength.toFixed(1)}"</td><td class="mono">${s6.shearDemandKsi.toFixed(1)} ksi / ${s6.shearCapKsi.toFixed(1)} ksi (${(s6.punchRatio * 100).toFixed(0)}%)</td><td>${badge(s6.punchRatio <= 1)}</td></tr>
     <tr><td>Truss-to-Column Seating</td><td class="mono">(4) ${s6.bolt.name} + ${s6.bolt.slotL} Slot</td><td class="mono">R = ${s6.reactionR.toFixed(1)}k / ${s6.boltGroupShearCap.toFixed(1)}k (${(s6.boltRatio * 100).toFixed(0)}%)</td><td>${badge(s6.boltRatio <= 1)}</td></tr>
     <tr><td>Column Cap Plate Bending</td><td class="mono">${s6.capThk.toFixed(2)}" A36 Stiffened</td><td class="mono">M = ${s6.M_cap.toFixed(1)} k-in (${(s6.capRatio * 100).toFixed(0)}% Util)</td><td>${badge(s6.capRatio <= 1)}</td></tr>
+  </table>
+
+  <h2>Stage 7 — Bill of Materials (BOM), Steel Tonnage &amp; Cost Take-Off</h2>
+  <table>
+    <tr><th>Category</th><th>Scope / Summary</th><th>Quantity</th><th>Est. Cost (USD)</th></tr>
+    <tr><td>Primary Structural Steel</td><td>HSS Trusses, W-Columns, Bracing &amp; Plates</td><td class="mono">${s7.primaryTons.toFixed(2)} Tons (${Math.round(s7.primaryLbs).toLocaleString()} lb)</td><td class="mono">$${Math.round(s7.primaryCost).toLocaleString()}</td></tr>
+    <tr><td>Secondary Cold-Formed Steel</td><td>Z-Purlins, Wall Girts &amp; Eave Struts</td><td class="mono">${s7.secondaryTons.toFixed(2)} Tons (${Math.round(s7.secondaryLbs).toLocaleString()} lb)</td><td class="mono">$${Math.round(s7.secondaryCost).toLocaleString()}</td></tr>
+    <tr><td>Concrete &amp; Reinforcing Steel</td><td>Footings, Piers${state.s7IncludeSlab ? ' &amp; 6" Slab-on-Grade' : ''} (~${Math.round(s7.rebarLbs).toLocaleString()} lb Rebar)</td><td class="mono">${s7.totalConcreteCy.toFixed(1)} CY</td><td class="mono">$${Math.round(s7.concreteCost).toLocaleString()}</td></tr>
+    <tr><td>Field Erection &amp; Crane</td><td>Ironworker Crew, Rigging &amp; Bolt Torque</td><td class="mono">${s7.totalSteelTons.toFixed(2)} Tons Steel</td><td class="mono">$${Math.round(s7.erectionCost).toLocaleString()}</td></tr>
+    <tr><th colspan="2">TOTAL STRUCTURAL SHELL (${s7.steelPsf.toFixed(2)} lbs/ft&sup2; Steel Intensity)</th><th class="mono">$${s7.costPerSqFt.toFixed(2)} / ft&sup2;</th><th class="mono">$${Math.round(s7.totalCost).toLocaleString()}</th></tr>
   </table>
 </body></html>`);
   win.document.close();
@@ -2101,6 +2400,8 @@ function updateUI() {
     conceptEl.innerHTML = `<h4>Columns &amp; Anchors</h4><p>Perimeter W12 columns handle combined axial and wind bending. OSHA 1926.755 mandates a <strong>4-anchor bolt pattern</strong> per column for ironworker erection stability.</p>`;
   } else if (state.activeTab === 'connections') {
     conceptEl.innerHTML = `<h4>Why Direct Welded HSS?</h4><p>AISC 360 Chapter K governs branch-to-chord welded joints. By matching branch width ratio &beta; &le; 0.85 and using 1/4" chord wall thickness, the joint resists <strong>chord plastification</strong> without heavy, expensive gusset plates!</p>`;
+  } else if (state.activeTab === 'bom') {
+    conceptEl.innerHTML = `<h4>Steel Intensity Benchmark</h4><p>Commercial US steel warehouses typically average <strong>4.5 to 7.5 lbs/ft&sup2;</strong> of structural steel. Try switching Bay Spacing (20' vs 25' vs 30') or Roof Pitch to watch tonnage and cost shift in real time!</p>`;
   } else {
     conceptEl.innerHTML = `<h4>Why Z-Shaped Purlins?</h4><p>Unlike C-channels, Z-purlins nest inside each other over interior frames. Bolting the 2–3 ft lap creates a <strong>continuous multi-span beam</strong>, cutting bending moment and deflection dramatically.</p>`;
   }
@@ -2117,16 +2418,16 @@ function updateUI() {
   s6Badge.className = `badge-mini ${s6.overallPass ? 'pass' : 'fail'}`;
 
   setGauge('s6-weld-val', 's6-weld-bar', s6.weldRatio);
-  document.getElementById('s6-weld-sub').textContent = `f_v = ${s6.weldDemandUnit.toFixed(2)} k/in ≤ ${s6.weldUnitCap.toFixed(2)} k/in (${s6.weldSizeFrac} E70XX)`;
+  document.getElementById('s6-weld-sub').textContent = `f_v = ${s6.weldDemandUnit.toFixed(2)} k/in ${s6.weldRatio <= 1 ? '≤' : '>'} ${s6.weldUnitCap.toFixed(2)} k/in (${s6.weldSizeFrac} E70XX)`;
 
   setGauge('s6-plast-val', 's6-plast-bar', s6.plastRatio);
-  document.getElementById('s6-plast-sub').textContent = `P_allow = ${s6.Pn_plast_asd.toFixed(1)} kips ≥ ${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)} kips demand`;
+  document.getElementById('s6-plast-sub').textContent = `P_allow = ${s6.Pn_plast_asd.toFixed(1)} kips ${s6.plastRatio <= 1 ? '≥' : '<'} ${(s6.weldDemandUnit * s6.totalWeldLength).toFixed(1)} kips demand`;
 
   setGauge('s6-punch-val', 's6-punch-bar', s6.punchRatio);
-  document.getElementById('s6-punch-sub').textContent = `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi ≤ ${s6.shearCapKsi.toFixed(1)} ksi (Shear Safe)`;
+  document.getElementById('s6-punch-sub').textContent = `f_v = ${s6.shearDemandKsi.toFixed(1)} ksi ${s6.punchRatio <= 1 ? '≤' : '>'} ${s6.shearCapKsi.toFixed(1)} ksi (${s6.punchRatio <= 1 ? 'Shear Safe' : 'FAIL'})`;
 
   setGauge('s6-bolt-val', 's6-bolt-bar', s6.boltRatio);
-  document.getElementById('s6-bolt-sub').textContent = `V = ${s6.reactionR.toFixed(1)} kips ≤ ${s6.boltGroupShearCap.toFixed(1)} kips (${s6.boltCount}× ${s6.bolt.name})`;
+  document.getElementById('s6-bolt-sub').textContent = `V = ${s6.reactionR.toFixed(1)} kips ${s6.boltRatio <= 1 ? '≤' : '>'} ${s6.boltGroupShearCap.toFixed(1)} kips (${s6.boltCount}× ${s6.bolt.name})`;
 
   document.getElementById('s6-prop-weld').textContent = `${s6.weldSizeFrac} Fillet E70XX`;
   document.getElementById('s6-prop-wcap').textContent = `${s6.weldUnitCap.toFixed(2)} kip/in (ASD)`;
@@ -2151,6 +2452,68 @@ function updateUI() {
     : state.s6JointMode === 'col-cap'
       ? `Reaction R = ${s6.reactionR.toFixed(1)}k • Bolt Util: ${(s6.boltRatio * 100).toFixed(0)}%`
       : `Clip L4×3×1/4 • (2) 5/8" A325 Bolts`;
+  const s6BotBadge = document.getElementById('s6-bot-badge');
+  s6BotBadge.textContent = `Plast: ${(s6.plastRatio * 100).toFixed(0)}% • Punch: ${(s6.punchRatio * 100).toFixed(0)}% • Weld: ${(s6.weldRatio * 100).toFixed(0)}%`;
+  s6BotBadge.className = `mono-val ${s6.overallPass ? 'text-emerald' : 'text-amber'}`;
+
+  // Stage 7 Live BOM, Steel Tonnage & Cost UI
+  const s7 = computeStage7();
+  const regLabel = state.s7RegionMult === 0.9 ? '0.90× (Midwest)' : (state.s7RegionMult === 1.25 ? '1.25× (Coastal)' : '1.00× (US Avg)');
+  document.getElementById('val-s7-region').textContent = regLabel;
+  document.getElementById('val-s7-prim-rate').textContent = `$${state.s7PrimRate.toLocaleString()}/ton`;
+  document.getElementById('val-s7-sec-rate').textContent = `$${state.s7SecRate.toLocaleString()}/ton`;
+  document.getElementById('val-s7-conc-rate').textContent = `$${state.s7ConcRate.toLocaleString()}/CY`;
+  document.getElementById('val-s7-erect-rate').textContent = `$${state.s7ErectRate.toLocaleString()}/ton`;
+
+  document.getElementById('s7-table-badge').textContent = `${s7.m.area.toLocaleString()} ft² Shell • ${s7.totalSteelTons.toFixed(1)} Tons Steel • ${Math.round(s7.totalConcreteCy)} CY Concrete`;
+  document.getElementById('s7-chart-badge').textContent = `Steel Intensity: ${s7.steelPsf.toFixed(2)} lbs/ft² • $${s7.costPerSqFt.toFixed(2)}/ft²`;
+
+  const tbody = document.getElementById('s7-bom-tbody');
+  if (tbody) {
+    tbody.innerHTML = s7.rows.map(r => `
+      <tr>
+        <td><span class="bom-cat-pill ${r.cat}">${r.catLabel}</span></td>
+        <td><strong>${r.item}</strong></td>
+        <td class="num">${r.qty}</td>
+        <td class="num">${r.unit}</td>
+        <td class="num">${r.total}</td>
+        <td class="num">$${Math.round(r.cost).toLocaleString()}</td>
+      </tr>
+    `).join('');
+  }
+  document.getElementById('s7-bom-total-steel').textContent = `${s7.totalSteelTons.toFixed(2)} Tons`;
+  document.getElementById('s7-bom-total-cost').textContent = `$${Math.round(s7.totalCost).toLocaleString()}`;
+
+  document.getElementById('s7-kpi-tons').textContent = `${s7.totalSteelTons.toFixed(1)} Tons`;
+  document.getElementById('s7-kpi-psf').textContent = `${s7.steelPsf.toFixed(2)} psf`;
+  document.getElementById('s7-kpi-cy').textContent = `${Math.round(s7.totalConcreteCy)} CY`;
+  document.getElementById('s7-kpi-cost-sf').textContent = `$${s7.costPerSqFt.toFixed(2)}/ft²`;
+
+  const effRatio = s7.steelPsf / 7.5;
+  const s7Badge = document.getElementById('s7-overall-badge');
+  s7Badge.textContent = s7.steelPsf <= 7.5 ? 'OPTIMAL' : 'HEAVY';
+  s7Badge.className = `badge-mini ${s7.steelPsf <= 7.5 ? 'pass' : 'fail'}`;
+
+  setGauge('s7-eff-val', 's7-eff-bar', effRatio);
+  document.getElementById('s7-eff-sub').textContent = `${s7.steelPsf.toFixed(2)} lbs/ft² ${s7.steelPsf <= 7.5 ? '≤' : '>'} 7.5 lbs/ft² (US Warehouse Norm)`;
+
+  const primShare = s7.primaryLbs / Math.max(1, s7.totalSteelLbs);
+  const secShare = 1 - primShare;
+  document.getElementById('s7-ratio-val').textContent = `${Math.round(primShare * 100)}% / ${Math.round(secShare * 100)}%`;
+  document.getElementById('s7-ratio-bar').style.width = `${Math.round(primShare * 100)}%`;
+  document.getElementById('s7-ratio-sub').textContent = `Primary ${s7.primaryTons.toFixed(1)}t • Secondary ${s7.secondaryTons.toFixed(1)}t`;
+
+  const s7Alert = document.getElementById('s7-cost-alert');
+  s7Alert.className = `s3-alert ${s7.steelPsf <= 7.5 ? '' : 'fail'}`;
+  s7Alert.innerHTML = s7.steelPsf <= 7.5
+    ? `<strong>ECONOMICAL SHELL (${s7.steelPsf.toFixed(2)} lbs/ft&sup2;):</strong> Right inside the 4.5&ndash;7.5 lbs/ft&sup2; US industrial steel benchmark!`
+    : `<strong>HEAVY STEEL INTENSITY (${s7.steelPsf.toFixed(2)} lbs/ft&sup2;):</strong> Exceeds 7.5 psf norm — consider 25' bays or steeper roof pitch to cut truss tonnage.`;
+
+  document.getElementById('s7-prop-prim').textContent = `$${Math.round(s7.primaryCost).toLocaleString()}`;
+  document.getElementById('s7-prop-sec').textContent = `$${Math.round(s7.secondaryCost).toLocaleString()}`;
+  document.getElementById('s7-prop-conc').textContent = `$${Math.round(s7.concreteCost).toLocaleString()}`;
+  document.getElementById('s7-prop-erect').textContent = `$${Math.round(s7.erectionCost).toLocaleString()}`;
+  document.getElementById('s7-prop-total').textContent = `$${Math.round(s7.totalCost).toLocaleString()}`;
 
   // Redraw active viewport
   if (state.activeTab === '3d') rebuild3DModel();
@@ -2159,6 +2522,7 @@ function updateUI() {
   else if (state.activeTab === 'purlin') drawPurlin();
   else if (state.activeTab === 'columns') drawColumnsAndFootings();
   else if (state.activeTab === 'connections') drawConnectionsAndJoints();
+  else if (state.activeTab === 'bom') drawStage7Charts();
 }
 
 function switchTab(tab) {
@@ -2178,11 +2542,13 @@ function switchTab(tab) {
   document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
   document.getElementById('section-stage5-controls').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('section-stage6-controls').classList.toggle('hidden', tab !== 'connections');
+  document.getElementById('section-stage7-controls').classList.toggle('hidden', tab !== 'bom');
+  document.getElementById('inspector-stage7-card').classList.toggle('hidden', tab !== 'bom');
   document.getElementById('inspector-stage6-card').classList.toggle('hidden', tab !== 'connections');
   document.getElementById('inspector-stage5-card').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns' || tab === 'connections' || tab === 'bom');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -2202,6 +2568,7 @@ function handleResize() {
   if (state.activeTab === 'purlin') drawPurlin();
   if (state.activeTab === 'columns') drawColumnsAndFootings();
   if (state.activeTab === 'connections') drawConnectionsAndJoints();
+  if (state.activeTab === 'bom') drawStage7Charts();
 }
 
 // ============================================================
@@ -2275,6 +2642,16 @@ window.addEventListener('DOMContentLoaded', () => {
   bindSegmented('s6-weld-group', val => { state.s6WeldSize = +val; });
   bindSegmented('s6-bolt-group', val => { state.s6BoltDia = val; });
   bindSegmented('s6-cap-group', val => { state.s6CapThk = +val; });
+
+  // Stage 7 Controls (BOM, Steel Tonnage & Cost Take-Off)
+  bindSegmented('s7-region-group', val => { state.s7RegionMult = +val; });
+  document.getElementById('param-s7-prim-rate').addEventListener('input', e => { state.s7PrimRate = +e.target.value; updateUI(); });
+  document.getElementById('param-s7-sec-rate').addEventListener('input', e => { state.s7SecRate = +e.target.value; updateUI(); });
+  document.getElementById('param-s7-conc-rate').addEventListener('input', e => { state.s7ConcRate = +e.target.value; updateUI(); });
+  document.getElementById('param-s7-erect-rate').addEventListener('input', e => { state.s7ErectRate = +e.target.value; updateUI(); });
+  document.getElementById('toggle-s7-slab').addEventListener('change', e => { state.s7IncludeSlab = e.target.checked; updateUI(); });
+  document.getElementById('btn-export-bom-csv').addEventListener('click', exportBomCsv);
+  document.getElementById('btn-export-report-s7').addEventListener('click', exportCalculationReport);
 
   // Stage 4 Truss Controls
   document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });
