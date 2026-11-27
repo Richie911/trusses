@@ -48,7 +48,7 @@
         </button>
         <button class="view-tab" data-tab="purlin" role="tab" aria-selected="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 4 14 4 10 20 18 20"></polyline></svg>
-          Z-Purlin Detail
+          Purlins &amp; Girts
         </button>
       </nav>
 
@@ -187,19 +187,58 @@
           </p>
         </div>
 
-        <!-- PURLIN NESTING CONTROLS (Visible in Purlin Tab) -->
+        <!-- STAGE 3: PURLIN & GIRT SIZING CONTROLS (Visible in Purlin Tab) -->
         <div class="sidebar-section hidden" id="section-purlin-nest">
           <div class="section-header">
-            <span>Lap / Nesting Continuity</span>
+            <span>Stage 3: Sizing &amp; Mode</span>
+            <span class="unit-tag">AISI S100</span>
           </div>
+
           <div class="control-group">
             <div class="control-label">
-              <label for="param-nest">Nesting Slide</label>
-              <span class="mono-val" id="val-nest">0%</span>
+              <label>Member Application</label>
+              <span class="mono-val" id="val-s3-mode">Roof Purlin</span>
             </div>
-            <input type="range" id="param-nest" min="0" max="100" step="1" value="0">
+            <div class="segmented-control" id="s3-mode-group">
+              <button type="button" class="seg-btn active" data-val="purlin">Roof Purlin</button>
+              <button type="button" class="seg-btn" data-val="girt">Wall Girt</button>
+            </div>
           </div>
-          <button type="button" class="btn-primary-sm" id="btn-animate-nest">Animate Nesting Over Frame</button>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Continuity / Lap Mode</label>
+              <span class="mono-val" id="val-s3-cont">3.5' Lapped</span>
+            </div>
+            <div class="segmented-control" id="s3-cont-group">
+              <button type="button" class="seg-btn active" data-val="continuous">Continuous</button>
+              <button type="button" class="seg-btn" data-val="simple">Simple Span</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Member Spacing (s)</label>
+              <span class="mono-val" id="val-s3-spacing">5.0 ft</span>
+            </div>
+            <div class="segmented-control" id="s3-spacing-group">
+              <button type="button" class="seg-btn" data-val="4">4'</button>
+              <button type="button" class="seg-btn active" data-val="5">5'</button>
+              <button type="button" class="seg-btn" data-val="6">6'</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="s3-profile-select">Z-Section (14ga, Grade 50)</label>
+            </div>
+            <select id="s3-profile-select" class="cad-select">
+              <option value="8">Z8 &times; 14ga (I&#8339;=13.0 in&sup4;, S&#8339;=3.20 in&sup3;)</option>
+              <option value="9.5" selected>Z9.5 &times; 14ga (I&#8339;=22.8 in&sup4;, S&#8339;=4.85 in&sup3;) ★</option>
+              <option value="10">Z10 &times; 14ga (I&#8339;=26.5 in&sup4;, S&#8339;=5.30 in&sup3;)</option>
+              <option value="12">Z12 &times; 14ga (I&#8339;=42.0 in&sup4;, S&#8339;=7.00 in&sup3;)</option>
+            </select>
+          </div>
         </div>
       </aside>
 
@@ -242,11 +281,23 @@
           </div>
         </section>
 
-        <!-- Z-PURLIN DETAIL VIEW -->
+        <!-- STAGE 3: PURLIN & GIRT SIZING VIEW -->
         <section id="view-purlin" class="viewport-pane">
-          <canvas id="purlin-canvas" class="cad-canvas"></canvas>
-          <div class="hud-top-left">
-            <div class="hud-pill">Cold-Formed Steel Z-Section &amp; Continuous Lap Detail</div>
+          <div class="stage3-grid">
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span id="s3-top-title">Live Bending Moment Diagram (BMD) &mdash; Two Adjacent Bays</span>
+                <span class="mono-val text-sky" id="s3-top-badge">M+ = 6.64 kip-ft &bull; M&minus; = -7.97 kip-ft</span>
+              </div>
+              <canvas id="s3-bmd-canvas" class="s3-canvas"></canvas>
+            </div>
+            <div class="s3-panel">
+              <div class="s3-panel-head">
+                <span id="s3-bot-title">Elastic Deflection Curve &amp; IBC L/240 Ponding Threshold</span>
+                <span class="mono-val text-emerald" id="s3-bot-badge">&Delta; = 0.81" (L/370) &mdash; PASS</span>
+              </div>
+              <canvas id="s3-defl-canvas" class="s3-canvas"></canvas>
+            </div>
           </div>
         </section>
       </main>
@@ -274,6 +325,45 @@
               <span class="kpi-label">Total Frames</span>
               <span class="kpi-value mono-val" id="kpi-frames">5</span>
             </div>
+          </div>
+        </div>
+
+        <!-- STAGE 3: LIVE AISI S100 / IBC CODE CHECKS (Visible in Purlin Tab) -->
+        <div class="sidebar-section hidden" id="inspector-stage3-card">
+          <div class="section-header">
+            <span>AISI S100 / IBC Code Checks</span>
+            <span class="badge-mini" id="s3-overall-badge">PASS</span>
+          </div>
+
+          <!-- Check 1: Bending Stress -->
+          <div class="check-block">
+            <div class="check-row">
+              <span>1. Bending Stress (f<sub>b</sub> / F<sub>b</sub>)</span>
+              <strong class="mono-val" id="s3-stress-val">54.8%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill" id="s3-stress-bar" style="width:55%;"></div></div>
+            <div class="check-sub mono-val" id="s3-stress-sub">f_b = 16.4 ksi &le; 30.0 ksi (Grade 50)</div>
+          </div>
+
+          <!-- Check 2: Deflection -->
+          <div class="check-block">
+            <div class="check-row">
+              <span>2. Deflection (&Delta; / L/240)</span>
+              <strong class="mono-val" id="s3-defl-val">64.8%</strong>
+            </div>
+            <div class="meter-track"><div class="meter-fill" id="s3-defl-bar" style="width:65%;"></div></div>
+            <div class="check-sub mono-val" id="s3-defl-sub">&Delta; = 0.81" &le; 1.25" (L/370)</div>
+          </div>
+
+          <div class="s3-alert" id="s3-ponding-alert">
+            <strong>PASSED DEFLECTION (L/370):</strong> Optimal stiffness — safely resists rainwater ponding instability.
+          </div>
+
+          <div class="prop-list" style="margin-top:10px;">
+            <div class="prop-row"><span>Line Load (w)</span><strong class="mono-val text-sky" id="s3-load-w">127.5 plf</strong></div>
+            <div class="prop-row"><span>IBC L/240 &bull; L/180</span><strong class="mono-val" id="s3-limits">1.25" &bull; 1.67"</strong></div>
+            <div class="prop-row"><span>Min Lap Overlap</span><strong class="mono-val text-amber" id="s3-lap-val">3.5 ft (1.75'/side)</strong></div>
+            <div class="prop-row"><span>Clip Fasteners</span><strong class="mono-val text-emerald">2&times; 5/8" A325 Bolts</strong></div>
           </div>
         </div>
 

@@ -14,7 +14,9 @@ const state = {
   purlinSpacing: 5,   // ft on-center across span
   selectedFrame: 2,   // 1-indexed frame
   loadCase: 'gravity',// 'gravity' | 'uplift'
-  nestProgress: 0,    // 0 to 100
+  // Stage 3: Secondary Framing (Purlins & Girts)
+  s3Mode: 'purlin',      // 'purlin' | 'girt'
+  s3Cont: 'continuous',  // 'continuous' | 'simple'
   layers: {
     trusses: true,
     purlins: true,
@@ -24,6 +26,60 @@ const state = {
     slab: true
   }
 };
+
+// AISI S100 Cold-Formed 14-Gauge Z-Section Catalog (Grade 50: Fy = 50 ksi, Fb = 30 ksi)
+const Z_CATALOG = {
+  '8':   { name: 'Z8 × 14ga',   d: 8.0,  Ix: 13.0, Sx: 3.20, wt: 4.2 },
+  '9.5': { name: 'Z9.5 × 14ga', d: 9.5,  Ix: 22.8, Sx: 4.85, wt: 4.8 },
+  '10':  { name: 'Z10 × 14ga',  d: 10.0, Ix: 26.5, Sx: 5.30, wt: 5.1 },
+  '12':  { name: 'Z12 × 14ga',  d: 12.0, Ix: 42.0, Sx: 7.00, wt: 6.2 }
+};
+
+function computeStage3(depthOverride) {
+  const depthKey = String(depthOverride !== undefined ? depthOverride : state.purlinDepth);
+  const sec = Z_CATALOG[depthKey] || Z_CATALOG['9.5'];
+  const L = state.baySpacing; // ft (20, 25, 30)
+  const s = state.purlinSpacing; // ft (4, 5, 6)
+  const isGirt = state.s3Mode === 'girt';
+  const isCont = state.s3Cont === 'continuous';
+
+  // Design pressure (psf): Roof Gravity = 5.5 D + 20 Lr = 25.5 psf; Wall Girt Wind = 22.0 psf
+  const psf = isGirt ? 22.0 : 25.5;
+  const wPlf = psf * s; // lb/ft
+  const wIn = wPlf / 12; // lb/in
+  const Lin = L * 12;    // in
+  const E = 29500000;    // psi
+  const Fb = 30.0;       // ksi (0.60 * 50 ksi)
+
+  // Bending Moments (kip-ft)
+  const mPos = isCont ? (wPlf * L * L) / 12000 : (wPlf * L * L) / 8000;
+  const mNeg = isCont ? (wPlf * L * L) / 10000 : 0;
+
+  // Bending Stress (ksi)
+  const fb = (mPos * 12) / sec.Sx;
+  const stressRatio = fb / Fb;
+
+  // Deflection (inches) using AISI S100 effective Ix (~0.855 * Ix for thin 14ga flanges)
+  const Ieff = sec.Ix * 0.855;
+  const defl = isCont
+    ? (wIn * Math.pow(Lin, 4)) / (185 * E * Ieff)
+    : (5 * wIn * Math.pow(Lin, 4)) / (384 * E * Ieff);
+
+  // IBC Table 1604.3 Limits
+  const lim240 = Lin / 240;
+  const lim180 = Lin / 180;
+  const activeLimit = isGirt ? lim180 : lim240;
+  const deflRatio = defl / activeLimit;
+  const lOver = Math.round(Lin / Math.max(0.01, defl));
+
+  return {
+    sec, L, s, isGirt, isCont, psf, wPlf,
+    mPos, mNeg, fb, Fb, stressRatio,
+    defl, lim240, lim180, activeLimit, deflRatio, lOver,
+    stressPass: stressRatio <= 1.0,
+    deflPass: deflRatio <= 1.0
+  };
+}
 
 // Derived structural geometry helpers
 function getMetrics() {
@@ -698,108 +754,243 @@ function drawTruss() {
 }
 
 // ============================================================
-// TAB 4: Z-PURLIN CROSS-SECTION & NESTING (2D CAD)
+// TAB 4: STAGE 3 — PURLINS & GIRTS BMD, DEFLECTION & WALL GIRTS
 // ============================================================
 function drawPurlin() {
-  const prep = prepCanvas('purlin-canvas');
+  const c3 = computeStage3();
+  if (c3.isGirt) {
+    drawWallGirtElevation(c3);
+  } else {
+    drawStage3BMD(c3);
+  }
+  drawStage3Deflection(c3);
+}
+
+function drawStage3BMD(c3) {
+  const prep = prepCanvas('s3-bmd-canvas');
   if (!prep) return;
   const { ctx, w, h } = prep;
 
-  const dInches = state.purlinDepth;
-  const scale = 16; // px per inch
-  const webH = dInches * scale;
-  const flangeW = 3.0 * scale;
-  const lipL = 0.85 * scale;
-  const cx = w / 2;
-  const cy = h / 2 + 12;
+  const padX = 56, cy = h * 0.52;
+  const totalW = w - padX * 2;
+  const bayW = totalW / 2;
+  const x0 = padX, x1 = padX + bayW, x2 = padX + totalW;
 
-  // Truss top chord support plate underneath
-  ctx.fillStyle = '#1e293b';
+  // Baseline (Zero Moment)
   ctx.strokeStyle = '#475569';
   ctx.lineWidth = 1.5;
-  ctx.fillRect(cx - 170, cy + webH / 2 + 6, 340, 18);
-  ctx.strokeRect(cx - 170, cy + webH / 2 + 6, 340, 18);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 10px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText('PRIMARY TRUSS TOP CHORD SUPPORT', cx, cy + webH / 2 + 19);
+  ctx.beginPath(); ctx.moveTo(x0, cy); ctx.lineTo(x2, cy); ctx.stroke();
 
-  // Draw Z-Purlin profile helper
-  function strokeZ(offsetX, offsetY, color, label) {
-    const x = cx + offsetX;
-    const y = cy + offsetY;
-    const topY = y - webH / 2;
-    const botY = y + webH / 2;
-
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 6;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    ctx.beginPath();
-    // Top stiffening lip
-    ctx.moveTo(x - flangeW - 6, topY + lipL);
-    ctx.lineTo(x - flangeW, topY);
-    // Top flange
-    ctx.lineTo(x, topY);
-    // Web
-    ctx.lineTo(x, botY);
-    // Bottom flange
-    ctx.lineTo(x + flangeW, botY);
-    // Bottom stiffening lip
-    ctx.lineTo(x + flangeW + 6, botY - lipL);
-    ctx.stroke();
-
-    if (label) {
-      ctx.fillStyle = color;
-      ctx.font = '600 11px "Inter", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, x, topY - 18);
-    }
-    ctx.restore();
-  }
-
-  // Smooth nesting animation interpolation
-  const t = state.nestProgress / 100;
-  const sepX = (1 - t) * 115; // slides from 115px apart down to 7px nested gap
-  const sepY = (1 - t) * 0 + t * 5;
-
-  // Purlin A (Left bay)
-  strokeZ(-sepX / 2, 0, '#38bdf8', t < 0.7 ? 'Bay 1 Z-Purlin' : '');
-  // Purlin B (Right bay)
-  strokeZ(sepX / 2 + 7, -sepY, '#f59e0b', t < 0.7 ? 'Bay 2 Z-Purlin' : '');
-
-  // Bolts when nested > 80%
-  if (t > 0.8) {
-    ctx.fillStyle = '#10b981';
-    ctx.font = '700 12px "Inter", sans-serif';
+  // Highlight 3.5-ft Double-Steel Lap Zone over interior support (x1)
+  if (c3.isCont) {
+    const lapPx = (3.5 / c3.L) * bayW;
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+    ctx.fillRect(x1 - lapPx / 2, 18, lapPx, h - 36);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(x1 - lapPx / 2, 18, lapPx, h - 36);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('NESTED CONTINUOUS LAP (BOLTED THROUGH WEB)', cx, cy - webH / 2 - 28);
-
-    // Draw two structural bolt indicators through web
-    [-webH * 0.25, webH * 0.25].forEach(by => {
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(cx - 16, cy + by);
-      ctx.lineTo(cx + 22, cy + by);
-      ctx.stroke();
-    });
+    ctx.fillText("3.5' Lap (2× Steel)", x1, 30);
   }
 
-  // Depth Dimension Line
-  const dimX = cx - sepX / 2 - flangeW - 44;
-  drawDimLine(ctx, dimX, cy - webH / 2, dimX, cy + webH / 2, `d = ${dInches}"`, '#38bdf8');
+  // Draw Bending Moment Curve across Bay 1 & Bay 2
+  const maxScaleM = Math.max(10, c3.mPos, c3.mNeg) * 1.15;
+  const amp = (h * 0.36) / maxScaleM;
 
-  // Bottom moment comparison callout
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 11px "JetBrains Mono", monospace';
+  // Positive Moment (downward on BMD = sagging tension on bottom)
+  // Negative Moment (upward on BMD = hogging over support)
+  ctx.beginPath();
+  const steps = 100;
+  for (let bay = 0; bay < 2; bay++) {
+    const bx = bay === 0 ? x0 : x1;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps; // 0..1 along bay
+      let M;
+      if (!c3.isCont) {
+        // Simple span parabola: 4 * u * (1-u) * M+
+        M = 4 * u * (1 - u) * c3.mPos;
+      } else {
+        // Continuous 2-span moment curve: zero at outer support, -mNeg at interior support
+        const xFromOuter = bay === 0 ? u : (1 - u);
+        M = (4 * xFromOuter * (1 - xFromOuter) * (c3.mPos + c3.mNeg * 0.5)) - (xFromOuter * c3.mNeg);
+      }
+      const px = bx + u * bayW;
+      const py = cy + M * amp; // +M goes down, -M goes up
+      if (bay === 0 && i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+  }
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Fill under curve
+  ctx.lineTo(x2, cy);
+  ctx.lineTo(x0, cy);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+  ctx.fill();
+
+  // Support Triangles & Labels
+  [x0, x1, x2].forEach((sx, idx) => {
+    ctx.fillStyle = idx === 1 ? '#f59e0b' : '#64748b';
+    ctx.beginPath(); ctx.moveTo(sx, cy + 2); ctx.lineTo(sx - 7, cy + 14); ctx.lineTo(sx + 7, cy + 14); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#94a3b8'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`Frame ${idx + 1}`, sx, h - 10);
+  });
+
+  // Moment Callout Badges
+  ctx.font = '700 11px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
-  const momentText = t > 0.8
-    ? 'Continuous Beam Action: Peak Moment reduced from wL²/8 → ~wL²/12 (~33-40% lighter!)'
-    : 'Simple Span Mode: Slide "Nesting" to see how two 25\' Z-purlins lock into a continuous beam';
-  ctx.fillText(momentText, cx, h - 26);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText(`M+ = +${c3.mPos.toFixed(2)} kip-ft`, x0 + bayW * 0.45, cy + c3.mPos * amp + 16);
+  ctx.fillText(`M+ = +${c3.mPos.toFixed(2)} kip-ft`, x1 + bayW * 0.55, cy + c3.mPos * amp + 16);
+
+  if (c3.isCont) {
+    ctx.fillStyle = '#f87171';
+    ctx.fillText(`M− = -${c3.mNeg.toFixed(2)} kip-ft`, x1, cy - c3.mNeg * amp - 10);
+  }
+}
+
+function drawWallGirtElevation(c3) {
+  const prep = prepCanvas('s3-bmd-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const padX = 70, padY = 26;
+  const colW = w - padX * 2;
+  const wallH = h - padY * 2 - 14;
+  const x1 = padX, x2 = padX + colW;
+  const topY = padY, botY = padY + wallH;
+
+  // Translucent wall sheeting panel
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+  ctx.fillRect(x1, topY, colW, wallH);
+
+  // Exterior Columns (20' Clear Height)
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(x1, topY); ctx.lineTo(x1, botY);
+  ctx.moveTo(x2, topY); ctx.lineTo(x2, botY);
+  ctx.stroke();
+
+  // Horizontal Z-Girts spaced vertically at c3.s (4', 5', or 6')
+  const numGirts = Math.max(2, Math.floor(state.clearHeight / c3.s));
+  for (let i = 1; i <= numGirts; i++) {
+    const frac = (i * c3.s) / state.clearHeight;
+    if (frac > 0.98) continue;
+    const gy = botY - frac * wallH;
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x1, gy); ctx.lineTo(x2, gy); ctx.stroke();
+
+    // Horizontal wind push arrows hitting the girt
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Girt ${i} @ ${(i * c3.s).toFixed(0)}'`, x1 + 10, gy - 7);
+  }
+
+  // Eave strut & concrete slab
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x2, topY); ctx.stroke();
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x1 - 24, botY); ctx.lineTo(x2 + 24, botY); ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+  ctx.fillText(`Wall Bay Span = ${c3.L} ft  |  Clear Height = ${state.clearHeight} ft  |  Wind Push = ${c3.psf.toFixed(1)} psf (${c3.wPlf.toFixed(0)} plf)`, w / 2, h - 8);
+}
+
+function drawStage3Deflection(c3) {
+  const prep = prepCanvas('s3-defl-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const padX = 56, topY = 34;
+  const spanPx = w - padX * 2;
+  const x1 = padX, x2 = padX + spanPx;
+
+  // Vertical scale: map 2.2 inches to available height
+  const maxIn = Math.max(2.2, c3.defl * 1.25, c3.activeLimit * 1.4);
+  const pxPerIn = (h - topY - 36) / maxIn;
+
+  // IBC Code Limit Line (L/240 for purlins, L/180 for girts)
+  const limY = topY + c3.activeLimit * pxPerIn;
+
+  // Red Ponding / Fail Zone below limit line
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+  ctx.fillRect(x1, limY, spanPx, h - limY - 22);
+
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath(); ctx.moveTo(x1, limY); ctx.lineTo(x2, limY); ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#f87171';
+  ctx.font = '600 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'right';
+  const limLabel = c3.isGirt ? `IBC Wall Limit L/180 = ${c3.lim180.toFixed(2)}"` : `IBC Roof Limit L/240 = ${c3.lim240.toFixed(2)}"`;
+  ctx.fillText(limLabel, x2 - 6, limY - 7);
+
+  // Neutral straight purlin reference line
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x1, topY); ctx.lineTo(x2, topY); ctx.stroke();
+
+  // Ghost Comparison Curve: show Z8 vs Z9.5 so user sees why Z8 fails!
+  const altKey = state.purlinDepth === 8 ? '9.5' : '8';
+  const alt = computeStage3(altKey);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(x1, topY);
+  ctx.quadraticCurveTo((x1 + x2) / 2, topY + alt.defl * pxPerIn * 2, x2, topY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Compare ${alt.sec.name}: Δ = ${alt.defl.toFixed(2)}"`, x1 + 12, topY + alt.defl * pxPerIn + 12);
+
+  // Active Selected Member Deflection Curve
+  const sagPx = c3.defl * pxPerIn;
+  // Rainwater ponding fill if Roof Purlin fails deflection!
+  if (!c3.isGirt && !c3.deflPass) {
+    ctx.beginPath();
+    ctx.moveTo(x1, topY);
+    ctx.quadraticCurveTo((x1 + x2) / 2, topY + sagPx * 2, x2, topY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = c3.deflPass ? '#10b981' : '#ef4444';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x1, topY);
+  ctx.quadraticCurveTo((x1 + x2) / 2, topY + sagPx * 2, x2, topY);
+  ctx.stroke();
+
+  // Support Triangles
+  [x1, x2].forEach(sx => {
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath(); ctx.moveTo(sx, topY + 2); ctx.lineTo(sx - 7, topY + 14); ctx.lineTo(sx + 7, topY + 14); ctx.closePath(); ctx.fill();
+  });
+
+  // Active Sag Callout
+  ctx.fillStyle = c3.deflPass ? '#34d399' : '#f87171';
+  ctx.font = '700 11.5px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  const statusTag = c3.deflPass ? 'PASS' : 'FAIL — PONDING RISK!';
+  ctx.fillText(`${c3.sec.name}: Δ = ${c3.defl.toFixed(2)}" (L/${c3.lOver}) — ${statusTag}`, (x1 + x2) / 2, Math.min(h - 10, topY + sagPx + 18));
 }
 
 // ============================================================
@@ -847,6 +1038,57 @@ function updateUI() {
   document.getElementById('insp-frame-note').textContent = isEnd
     ? `Endwall frame carries half of one adjacent bay (${tribW.toFixed(1)}'). It carries half the roof gravity load of an interior frame, plus direct gable wind pressure.`
     : `Carries half of Bay ${f - 1} (${(state.baySpacing / 2).toFixed(1)}') + half of Bay ${f} (${(state.baySpacing / 2).toFixed(1)}'). Interior frames take 2× the gravity load of endwall frames.`;
+
+  // Stage 3 Live Code Verification UI
+  const c3 = computeStage3();
+  const s3Sel = document.getElementById('s3-profile-select');
+  if (s3Sel) s3Sel.value = String(state.purlinDepth);
+  document.getElementById('val-s3-mode').textContent = c3.isGirt ? 'Wall Girt' : 'Roof Purlin';
+  document.getElementById('val-s3-cont').textContent = c3.isCont ? "3.5' Lapped" : 'Simple Span';
+  document.getElementById('val-s3-spacing').textContent = `${c3.s.toFixed(1)} ft`;
+
+  const overallPass = c3.stressPass && c3.deflPass;
+  const ovBadge = document.getElementById('s3-overall-badge');
+  ovBadge.textContent = overallPass ? 'PASS' : 'FAIL';
+  ovBadge.className = `badge-mini ${overallPass ? 'pass' : 'fail'}`;
+
+  const sPct = Math.round(c3.stressRatio * 100);
+  document.getElementById('s3-stress-val').textContent = `${sPct}%`;
+  const sBar = document.getElementById('s3-stress-bar');
+  sBar.style.width = `${Math.min(100, sPct)}%`;
+  sBar.className = `meter-fill ${sPct > 100 ? 'fail' : (sPct > 80 ? 'warn' : 'pass')}`;
+  document.getElementById('s3-stress-sub').textContent = `f_b = ${c3.fb.toFixed(1)} ksi ${c3.stressPass ? '≤' : '>'} 30.0 ksi (M+ = ${c3.mPos.toFixed(2)} kip-ft)`;
+
+  const dPct = Math.round(c3.deflRatio * 100);
+  document.getElementById('s3-defl-val').textContent = `${dPct}%`;
+  const dBar = document.getElementById('s3-defl-bar');
+  dBar.style.width = `${Math.min(100, dPct)}%`;
+  dBar.className = `meter-fill ${dPct > 100 ? 'fail' : (dPct > 85 ? 'warn' : 'pass')}`;
+  document.getElementById('s3-defl-sub').textContent = `Δ = ${c3.defl.toFixed(2)}" ${c3.deflPass ? '≤' : '>'} ${c3.activeLimit.toFixed(2)}" (L/${c3.lOver})`;
+
+  const pAlert = document.getElementById('s3-ponding-alert');
+  pAlert.className = `s3-alert ${c3.deflPass ? '' : 'fail'}`;
+  pAlert.innerHTML = c3.deflPass
+    ? `<strong>PASSED DEFLECTION (L/${c3.lOver}):</strong> Optimal stiffness — resists roof ponding &amp; screw leaks.`
+    : `<strong>FAILED DEFLECTION (L/${c3.lOver}):</strong> Exceeds ${c3.isGirt ? 'L/180' : 'L/240'} — risk of roof ponding! Upgrade to Z9.5 or deeper.`;
+
+  document.getElementById('s3-load-w').textContent = `${c3.wPlf.toFixed(1)} plf`;
+  document.getElementById('s3-limits').textContent = `${c3.lim240.toFixed(2)}" • ${c3.lim180.toFixed(2)}"`;
+  document.getElementById('s3-lap-val').textContent = c3.isCont ? "3.5 ft (1.75'/side)" : 'None (Simple)';
+
+  // Viewport panel headers
+  document.getElementById('s3-top-title').textContent = c3.isGirt
+    ? `20' Perimeter Wall Girt Elevation (Horizontal Wind Push)`
+    : `Live Bending Moment Diagram (BMD) — Two Adjacent ${c3.L}' Bays`;
+  document.getElementById('s3-top-badge').textContent = c3.isGirt
+    ? `Wind Push = ${c3.psf.toFixed(1)} psf (${c3.wPlf.toFixed(0)} plf)`
+    : (c3.isCont ? `M+ = +${c3.mPos.toFixed(2)} kip-ft • M− = -${c3.mNeg.toFixed(2)} kip-ft` : `Simple Span M+ = +${c3.mPos.toFixed(2)} kip-ft`);
+  document.getElementById('s3-bot-title').textContent = c3.isGirt
+    ? 'Horizontal Girt Deflection Curve (IBC L/180 Wall Limit)'
+    : 'Elastic Deflection Curve & IBC L/240 Ponding Threshold';
+  const botBadge = document.getElementById('s3-bot-badge');
+  botBadge.textContent = `Δ = ${c3.defl.toFixed(2)}" (L/${c3.lOver}) — ${c3.deflPass ? 'PASS' : 'FAIL'}`;
+  botBadge.className = `mono-val ${c3.deflPass ? 'text-emerald' : 'text-amber'}`;
 
   // Stiffness Meter (relative to 8" Z-purlin, scaling by d^3)
   const relIx = Math.pow(state.purlinDepth / 8, 3);
@@ -897,6 +1139,8 @@ function switchTab(tab) {
   document.getElementById('section-3d-layers').classList.toggle('hidden', tab !== '3d');
   document.getElementById('section-truss-loads').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
+  document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -975,26 +1219,14 @@ window.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
   });
 
-  // Nesting slider & animation
-  const nestSlider = document.getElementById('param-nest');
-  nestSlider.addEventListener('input', e => {
-    state.nestProgress = +e.target.value;
-    document.getElementById('val-nest').textContent = `${state.nestProgress}%`;
-    drawPurlin();
-  });
-
-  document.getElementById('btn-animate-nest').addEventListener('click', () => {
-    const target = state.nestProgress < 50 ? 100 : 0;
-    const step = () => {
-      if (state.nestProgress === target) return;
-      state.nestProgress += target > state.nestProgress ? 4 : -4;
-      state.nestProgress = Math.max(0, Math.min(100, state.nestProgress));
-      nestSlider.value = state.nestProgress;
-      document.getElementById('val-nest').textContent = `${state.nestProgress}%`;
-      drawPurlin();
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+  // Stage 3 Controls
+  bindSegmented('s3-mode-group', val => { state.s3Mode = val; });
+  bindSegmented('s3-cont-group', val => { state.s3Cont = val; });
+  bindSegmented('s3-spacing-group', val => { state.purlinSpacing = +val; });
+  document.getElementById('s3-profile-select').addEventListener('change', e => {
+    state.purlinDepth = +e.target.value;
+    document.querySelectorAll('#purlin-depth-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === e.target.value));
+    updateUI();
   });
 
   // Reset button
