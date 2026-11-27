@@ -23,6 +23,11 @@ const state = {
   s4Web: '2.5x2.5x3/16',
   s4Braced: false,
   hoveredTrussMember: null,
+  // Stage 5: Columns, X-Bracing & Foundations
+  s5Col: 'W12x26',
+  s5Rod: '7/8',
+  s5SoilQa: 2500,     // psf
+  s5FootB: 4.0,       // ft (B x B square footing, 1.5' thick)
   layers: {
     trusses: true,
     purlins: true,
@@ -184,6 +189,81 @@ function computeStage4() {
     topKLr, topCap, topUtil,
     botUnbracedFt, botKLr, botCompCap, botCap, botUtil, upliftBucklingFail,
     webUtil, overallPass
+  };
+}
+
+// AISC A992 Wide-Flange Columns & F1554 Gr.36 Bracing Rod Catalogs
+const COL_CATALOG = {
+  'W12x26': { name: 'W12 × 26', Ag: 7.65, Sx: 33.4, Ix: 204,  Pa: 145.0, Ma: 83.5 },
+  'W10x33': { name: 'W10 × 33', Ag: 9.71, Sx: 35.0, Ix: 171,  Pa: 185.0, Ma: 87.5 },
+  'W8x24':  { name: 'W8 × 24',  Ag: 7.08, Sx: 20.9, Ix: 82.7, Pa: 112.0, Ma: 52.3 }
+};
+const ROD_CATALOG = {
+  '5/8': { name: '5/8"∅ Rod', cap: 9.2 },
+  '3/4': { name: '3/4"∅ Rod', cap: 13.3 },
+  '7/8': { name: '7/8"∅ Rod', cap: 18.0 },
+  '1':   { name: '1"∅ Rod',   cap: 23.6 }
+};
+
+function computeStage5() {
+  const m = getMetrics();
+  const s4 = computeStage4();
+  const col = COL_CATALOG[state.s5Col] || COL_CATALOG['W12x26'];
+  const rod = ROD_CATALOG[state.s5Rod] || ROD_CATALOG['7/8'];
+
+  const H = state.clearHeight; // ft
+  const bay = state.baySpacing; // ft
+
+  // 1. Column Axial + Strong-Axis Wind Bending (AISC Ch. H)
+  const trussReact = Math.abs(s4.isGravity ? s4.reactionKips : (0.525 * state.span) / 2);
+  const wallDead = (state.baySpacing * H * 3.5) / 1000; // ~1.75 kips
+  const P = trussReact + wallDead; // ~17.5 kips
+  const pwPsf = 16.0; // ASD 0.6W wall pressure
+  const wColPlf = pwPsf * bay; // 400 plf
+  const wColKlf = wColPlf / 1000;
+  const Mwind = (wColKlf * H * H) / 8; // 20.0 kip-ft
+
+  const axialRatio = P / col.Pa;
+  const bendRatio = Mwind / col.Ma;
+  const interRatio = axialRatio + bendRatio;
+
+  // 2. Column Lateral Wind Drift (H / 240 limit)
+  const wIn = wColPlf / 12;
+  const Hin = H * 12;
+  const E = 29000000;
+  const driftIn = (5 * wIn * Math.pow(Hin, 4)) / (384 * E * col.Ix);
+  const driftLimit = Hin / 240; // 1.00" for 20'
+  const driftRatio = driftIn / driftLimit;
+
+  // 3. Longitudinal Endwall Wind Shear -> X-Bracing Rod Tension
+  const endArea = state.span * (H + m.eaveDepth);
+  const vSidewall = (14.0 * endArea) / 2000; // kips per sidewall (~9.45k)
+  const braceAngle = Math.atan2(H, bay);
+  const tRod = vSidewall / Math.cos(braceAngle); // ~12.1 kips
+  const rodRatio = tRod / rod.cap;
+
+  // 4. Concrete Spread Footing (B x B x 1.5' thick) + Soil Bearing + Uplift Ballast
+  const B = state.s5FootB;
+  const footArea = B * B;
+  const footVol = footArea * 1.5; // ft^3
+  const footWtKips = (footVol * 150) / 1000; // concrete 150 pcf
+  const soilOverburdenKips = (footArea * 1.5 * 100) / 1000; // 1.5' frost-depth soil @ 100 pcf
+  const totalBallastKips = footWtKips + soilOverburdenKips;
+  const stormUpliftKips = 4.1; // from 112 mph overturning + suction
+  const upliftSF = totalBallastKips / stormUpliftKips;
+
+  const qActualPsf = ((P + footWtKips) * 1000) / footArea;
+  const soilRatio = qActualPsf / state.s5SoilQa;
+
+  const overallPass = interRatio <= 1.0 && driftRatio <= 1.0 && rodRatio <= 1.0 && soilRatio <= 1.0 && upliftSF >= 1.4;
+
+  return {
+    col, rod, H, bay, P, wColPlf, Mwind,
+    axialRatio, bendRatio, interRatio,
+    driftIn, driftLimit, driftRatio,
+    vSidewall, braceAngle, tRod, rodRatio,
+    B, footArea, footWtKips, totalBallastKips, stormUpliftKips, upliftSF,
+    qActualPsf, soilRatio, overallPass
   };
 }
 
@@ -1127,6 +1207,248 @@ function drawStage3Deflection(c3) {
 }
 
 // ============================================================
+// TAB 5: STAGE 5 — COLUMNS, X-BRACING & FOUNDATIONS (2D CAD)
+// ============================================================
+function drawColumnsAndFootings() {
+  const s5 = computeStage5();
+  drawStage5Column(s5);
+  drawStage5Footing(s5);
+}
+
+function drawStage5Column(s5) {
+  const prep = prepCanvas('s5-col-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const padY = 34;
+  const colH = h - padY * 2;
+  const topY = padY, botY = padY + colH;
+  const colX = w * 0.32;
+
+  // Vertical wide-flange column
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(colX - 8, topY, 16, colH);
+  ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(colX - 8, topY, 16, colH);
+
+  // Pin supports at top (Truss Seat) & bottom (Base Plate)
+  [topY, botY].forEach(py => {
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath(); ctx.arc(colX, py, 5, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Vertical Axial Compression Arrow (P = 17.5k) at top
+  ctx.strokeStyle = '#ef4444'; ctx.fillStyle = '#ef4444'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(colX, topY - 26); ctx.lineTo(colX, topY - 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(colX, topY - 5); ctx.lineTo(colX - 5, topY - 13); ctx.lineTo(colX + 5, topY - 13); ctx.closePath(); ctx.fill();
+  ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`P = ${s5.P.toFixed(1)} kips (Axial)`, colX + 14, topY - 14);
+
+  // Horizontal Distributed Wind Push Arrows (Left side of column)
+  ctx.strokeStyle = '#f59e0b'; ctx.fillStyle = '#f59e0b'; ctx.lineWidth = 1.5;
+  for (let i = 1; i <= 5; i++) {
+    const ay = topY + (i / 6) * colH;
+    ctx.beginPath(); ctx.moveTo(colX - 58, ay); ctx.lineTo(colX - 14, ay); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(colX - 13, ay); ctx.lineTo(colX - 21, ay - 4); ctx.lineTo(colX - 21, ay + 4); ctx.closePath(); ctx.fill();
+  }
+  ctx.textAlign = 'right';
+  ctx.fillText(`Wind w = ${s5.wColPlf.toFixed(0)} plf`, colX - 66, topY + colH * 0.5);
+
+  // Weak-axis Wall Girt Brace markers every 5 ft
+  const nGirts = Math.floor(s5.H / 5);
+  for (let g = 1; g < nGirts; g++) {
+    const gy = botY - ((g * 5) / s5.H) * colH;
+    ctx.fillStyle = '#10b981';
+    ctx.fillRect(colX + 10, gy - 3, 10, 6);
+  }
+
+  // Right Side 1: Parabolic Wind Bending Moment Diagram (M_wind)
+  const bmdX = w * 0.54;
+  const maxM = 95;
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(bmdX, topY); ctx.lineTo(bmdX, botY); ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(bmdX, topY);
+  ctx.quadraticCurveTo(bmdX + maxM * 1.4, topY + colH / 2, bmdX, botY);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.16)'; ctx.fill();
+  ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2.5; ctx.stroke();
+
+  ctx.fillStyle = '#fbbf24'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`M_wind = ${s5.Mwind.toFixed(1)} kip-ft`, bmdX + 12, topY + colH / 2 - 6);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '500 10px "Inter", sans-serif';
+  ctx.fillText(`Cap: ${s5.col.Ma.toFixed(1)} kip-ft`, bmdX + 12, topY + colH / 2 + 10);
+
+  // Right Side 2: Lateral Drift Curve vs H/240
+  const drX = w * 0.80;
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(drX, topY); ctx.lineTo(drX, botY); ctx.stroke();
+
+  const limPx = 42;
+  const deflPx = Math.min(75, (s5.driftIn / s5.driftLimit) * limPx);
+  ctx.strokeStyle = '#ef4444'; ctx.setLineDash([4, 3]);
+  ctx.beginPath(); ctx.moveTo(drX + limPx, topY); ctx.lineTo(drX + limPx, botY); ctx.stroke(); ctx.setLineDash([]);
+
+  ctx.strokeStyle = s5.driftRatio <= 1 ? '#10b981' : '#ef4444'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(drX, topY); ctx.quadraticCurveTo(drX + deflPx * 1.6, topY + colH / 2, drX, botY); ctx.stroke();
+
+  ctx.fillStyle = s5.driftRatio <= 1 ? '#34d399' : '#f87171';
+  ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+  ctx.fillText(`Δ = ${s5.driftIn.toFixed(2)}"`, drX + deflPx + 24, topY + colH / 2);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '500 9.5px "JetBrains Mono", monospace';
+  ctx.fillText(`Limit H/240 = ${s5.driftLimit.toFixed(2)}"`, drX + limPx, botY + 15);
+}
+
+function drawStage5Footing(s5) {
+  const prep = prepCanvas('s5-foot-canvas');
+  if (!prep) return;
+  const { ctx, w, h } = prep;
+
+  const cx = w * 0.38;
+  const gradeY = h * 0.38;
+  const pxPerFt = Math.min(34, (w * 0.42) / 6.5);
+  const footW = s5.B * pxPerFt;
+  const footH = 1.5 * pxPerFt;
+  const pierW = 1.5 * pxPerFt;
+  const pierH = 1.1 * pxPerFt;
+
+  // Soil fill & grade line
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.4)';
+  ctx.fillRect(0, gradeY, w, h - gradeY);
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(0, gradeY); ctx.lineTo(w, gradeY); ctx.stroke();
+
+  // Concrete Pier & Spread Footing
+  const footTopY = gradeY + pierH - 4;
+  ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+  ctx.fillRect(cx - pierW / 2, gradeY - 4, pierW, pierH);
+  ctx.strokeRect(cx - pierW / 2, gradeY - 4, pierW, pierH);
+  ctx.fillRect(cx - footW / 2, footTopY, footW, footH);
+  ctx.strokeRect(cx - footW / 2, footTopY, footW, footH);
+
+  // #5 Rebar Bottom Mat (3" clear cover)
+  const rebY = footTopY + footH - 8;
+  ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(cx - footW / 2 + 8, rebY); ctx.lineTo(cx + footW / 2 - 8, rebY); ctx.stroke();
+  for (let rx = cx - footW / 2 + 14; rx <= cx + footW / 2 - 14; rx += 16) {
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath(); ctx.arc(rx, rebY - 3, 2.2, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Steel Base Plate (14"x14"x3/4") + Column Stub
+  const bpW = pierW * 0.82;
+  ctx.fillStyle = '#64748b'; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.2;
+  ctx.fillRect(cx - bpW / 2, gradeY - 12, bpW, 8);
+  ctx.strokeRect(cx - bpW / 2, gradeY - 12, bpW, 8);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(cx - 12, 12, 24, gradeY - 24);
+
+  // 4x OSHA Anchor Rods (2 visible in elevation with J-hooks)
+  [-bpW * 0.34, bpW * 0.34].forEach(bx => {
+    ctx.strokeStyle = '#10b981'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx + bx, gradeY - 16);
+    ctx.lineTo(cx + bx, footTopY + 14);
+    ctx.lineTo(cx + bx + (bx < 0 ? -7 : 7), footTopY + 14);
+    ctx.stroke();
+  });
+
+  // Live Soil Bearing Pressure Block underneath footing
+  const pressY = footTopY + footH + 4;
+  const pressH = Math.min(28, Math.max(8, (s5.qActualPsf / state.s5SoilQa) * 24));
+  ctx.fillStyle = s5.soilRatio <= 1 ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.3)';
+  ctx.fillRect(cx - footW / 2, pressY, footW, pressH);
+  ctx.strokeStyle = s5.soilRatio <= 1 ? '#10b981' : '#ef4444'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx - footW / 2, pressY, footW, pressH);
+
+  ctx.fillStyle = s5.soilRatio <= 1 ? '#6ee7b7' : '#fca5a5';
+  ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+  ctx.fillText(`q = ${Math.round(s5.qActualPsf).toLocaleString()} psf / ${state.s5SoilQa.toLocaleString()} psf`, cx, pressY + pressH + 13);
+
+  // Right-side Callout Schedule
+  const tx = w * 0.65;
+  ctx.textAlign = 'left'; ctx.fillStyle = '#f1f5f9'; ctx.font = '700 11.5px "Inter", sans-serif';
+  ctx.fillText(`Footing: ${s5.B.toFixed(1)}' × ${s5.B.toFixed(1)}' × 1'-6" Thick`, tx, 28);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '500 10.5px "JetBrains Mono", monospace';
+  ctx.fillText(`• Base Plate:   14"×14"×3/4" A36`, tx, 48);
+  ctx.fillText(`• Anchors:      (4) 3/4"∅ F1554 (OSHA)`, tx, 66);
+  ctx.fillText(`• Rebar Mat:    #5 @ 10" O.C. E.W.`, tx, 84);
+  ctx.fillText(`• Ballast Wt:   ${s5.totalBallastKips.toFixed(1)} kips (SF ${s5.upliftSF.toFixed(2)}×)`, tx, 102);
+  ctx.fillStyle = '#34d399';
+  ctx.fillText(`• Floor Slab:   6" Thick, 4,000 psi`, tx, 120);
+}
+
+// ============================================================
+// EXPORTABLE MASTER ENGINEERING CALCULATION REPORT (PRINT/PDF)
+// ============================================================
+function exportCalculationReport() {
+  const m = getMetrics();
+  const c3 = computeStage3();
+  const s4 = computeStage4();
+  const s5 = computeStage5();
+  const win = window.open('', '_blank', 'width=920,height=780');
+  if (!win) return;
+
+  const badge = ok => `<span style="padding:2px 8px;border-radius:4px;font-weight:700;font-size:11px;background:${ok ? '#dcfce7' : '#fee2e2'};color:${ok ? '#166534' : '#991b1b'};">${ok ? 'PASS' : 'FAIL'}</span>`;
+
+  win.document.write(`<!DOCTYPE html>
+<html><head><title>StructLab Engineering Calculation Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #0f172a; padding: 32px; max-width: 860px; margin: 0 auto; line-height: 1.5; }
+  h1 { font-size: 20px; border-bottom: 2px solid #0284c7; padding-bottom: 8px; margin-bottom: 6px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: #0369a1; margin: 22px 0 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+  .meta { font-size: 12px; color: #475569; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
+  th, td { border: 1px solid #cbd5e1; padding: 7px 10px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .mono { font-family: ui-monospace, Menlo, monospace; }
+  .print-btn { float: right; background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  @media print { .print-btn { display: none; } }
+</style></head><body>
+  <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+  <h1>StructLab — Warehouse Structural Calculation Package</h1>
+  <div class="meta">Building: <strong>${state.span}' Span &times; ${m.length}' Length &times; ${state.clearHeight}' Clear Height</strong> (${m.area.toLocaleString()} ft&sup2;) &bull; Governing Codes: IBC / ASCE 7 / AISI S100 / AISC 360-16 / ACI 318</div>
+
+  <h2>Stage 1 &amp; 2 — Geometry &amp; Design Loads</h2>
+  <table>
+    <tr><th>Parameter</th><th>Value</th><th>Basis</th></tr>
+    <tr><td>Structural Grid</td><td class="mono">${state.bays} Bays @ ${state.baySpacing}' (${m.frameCount} Frames)</td><td>Interior Trib = ${state.baySpacing}', Endwall = ${state.baySpacing / 2}'</td></tr>
+    <tr><td>Roof Geometry</td><td class="mono">${state.pitch}:12 Pitch &bull; Eave ${m.eaveDepth}' &rarr; Ridge ${m.peakDepth}'</td><td>${m.purlinLines} Purlin Lines @ ${state.purlinSpacing}' O.C.</td></tr>
+    <tr><td>Purlin Gravity Load</td><td class="mono">${c3.wPlf.toFixed(1)} plf (${c3.psf.toFixed(1)} psf)</td><td>Dead (5.5 psf) + Unreduced Live (20 psf)</td></tr>
+    <tr><td>Truss Gravity Load</td><td class="mono">${(s4.wKlf * 1000).toFixed(0)} plf (${s4.totalLoadKips.toFixed(1)} kips total)</td><td>Dead (9.0 psf) + Reduced Live (12.0 psf, ASCE 7)</td></tr>
+  </table>
+
+  <h2>Stage 3 — Secondary Framing (AISI S100 / IBC)</h2>
+  <table>
+    <tr><th>Member</th><th>Demand</th><th>Allowable</th><th>Status</th></tr>
+    <tr><td>${c3.sec.name} (${c3.isCont ? "3.5' Lapped" : 'Simple'}) — Bending</td><td class="mono">${c3.fb.toFixed(1)} ksi (M+ = ${c3.mPos.toFixed(2)} kip-ft)</td><td class="mono">30.0 ksi (Gr. 50)</td><td>${badge(c3.stressPass)}</td></tr>
+    <tr><td>${c3.sec.name} — Deflection</td><td class="mono">${c3.defl.toFixed(2)}" (L/${c3.lOver})</td><td class="mono">${c3.activeLimit.toFixed(2)}" (IBC L/240)</td><td>${badge(c3.deflPass)}</td></tr>
+  </table>
+
+  <h2>Stage 4 — Primary Steel Truss (AISC 360-16)</h2>
+  <table>
+    <tr><th>Component</th><th>Selected Section</th><th>Demand / Capacity</th><th>Status</th></tr>
+    <tr><td>Top Chord (Buckling E3)</td><td class="mono">${s4.topSec.name}</td><td class="mono">${Math.abs(s4.topForce).toFixed(1)}k / ${s4.topCap.toFixed(1)}k (KL/r=${s4.topKLr.toFixed(1)})</td><td>${badge(s4.topUtil <= 1)}</td></tr>
+    <tr><td>Bottom Chord (Yield D2)</td><td class="mono">${s4.botSec.name}</td><td class="mono">${s4.botForceMag.toFixed(1)}k / ${s4.botCap.toFixed(1)}k (${state.s4Braced ? "Braced @ 15'" : 'Unbraced'})</td><td>${badge(s4.botUtil <= 1 && !s4.upliftBucklingFail)}</td></tr>
+    <tr><td>Web Diagonals (Shear)</td><td class="mono">${s4.webSec.name}</td><td class="mono">${s4.endDiagMag.toFixed(1)}k / ${s4.webSec.cap.toFixed(1)}k</td><td>${badge(s4.webUtil <= 1)}</td></tr>
+  </table>
+
+  <h2>Stage 5 — Columns, Lateral Bracing &amp; Foundations (AISC Ch. H &amp; ACI 318)</h2>
+  <table>
+    <tr><th>Component</th><th>Selected Member</th><th>Demand / Limit</th><th>Status</th></tr>
+    <tr><td>Perimeter Column Interaction</td><td class="mono">${s5.col.name} (A992)</td><td class="mono">P/Pa + M/Ma = ${(s5.interRatio * 100).toFixed(0)}% &le; 100%</td><td>${badge(s5.interRatio <= 1)}</td></tr>
+    <tr><td>Column Lateral Wind Drift</td><td class="mono">${s5.col.name}</td><td class="mono">&Delta; = ${s5.driftIn.toFixed(2)}" &le; ${s5.driftLimit.toFixed(2)}" (H/240)</td><td>${badge(s5.driftRatio <= 1)}</td></tr>
+    <tr><td>Longitudinal X-Bracing</td><td class="mono">${s5.rod.name} (F1554)</td><td class="mono">T = ${s5.tRod.toFixed(1)}k / ${s5.rod.cap.toFixed(1)}k</td><td>${badge(s5.rodRatio <= 1)}</td></tr>
+    <tr><td>Spread Footing Bearing</td><td class="mono">${s5.B.toFixed(1)}' &times; ${s5.B.toFixed(1)}' &times; 1.5'</td><td class="mono">${Math.round(s5.qActualPsf).toLocaleString()} psf &le; ${state.s5SoilQa.toLocaleString()} psf</td><td>${badge(s5.soilRatio <= 1)}</td></tr>
+    <tr><td>Wind Uplift Ballast &amp; Anchors</td><td class="mono">(4) 3/4"&oslash; F1554 (OSHA)</td><td class="mono">Ballast ${s5.totalBallastKips.toFixed(1)}k / ${s5.stormUpliftKips}k (SF ${s5.upliftSF.toFixed(2)}&times;)</td><td>${badge(s5.upliftSF >= 1.4)}</td></tr>
+  </table>
+</body></html>`);
+  win.document.close();
+}
+
+// ============================================================
 // UI SYNC & INTERACTIONS
 // ============================================================
 function updateUI() {
@@ -1215,6 +1537,37 @@ function updateUI() {
   document.getElementById('s4-shortcut-eq').textContent = `M_max = wL²/8 = ${s4.mMax.toFixed(2)} kip-ft`;
   document.getElementById('s4-shortcut-force').textContent = `Chord Force = M / ${m.peakDepth}' = ${s4.botForceMag.toFixed(2)} kips`;
 
+  // Stage 5 Live Columns, Bracing & Foundations UI
+  const s5 = computeStage5();
+  document.getElementById('val-s5-soil').textContent = `${state.s5SoilQa.toLocaleString()} psf`;
+  document.getElementById('val-s5-foot').textContent = `${s5.B.toFixed(1)}' × ${s5.B.toFixed(1)}'`;
+
+  const s5Badge = document.getElementById('s5-overall-badge');
+  s5Badge.textContent = s5.overallPass ? 'SAFE' : 'FAIL';
+  s5Badge.className = `badge-mini ${s5.overallPass ? 'pass' : 'fail'}`;
+
+  setGauge('s5-inter-val', 's5-inter-bar', s5.interRatio);
+  document.getElementById('s5-inter-sub').textContent = `Axial ${Math.round(s5.axialRatio * 100)}% + Bending ${Math.round(s5.bendRatio * 100)}% ≤ 100%`;
+
+  setGauge('s5-drift-val', 's5-drift-bar', s5.driftRatio);
+  document.getElementById('s5-drift-sub').textContent = `Δ = ${s5.driftIn.toFixed(2)}" ≤ ${s5.driftLimit.toFixed(2)}" (H/240)`;
+
+  setGauge('s5-rod-val', 's5-rod-bar', s5.rodRatio);
+  document.getElementById('s5-rod-sub').textContent = `T = ${s5.tRod.toFixed(1)}k / ${s5.rod.cap.toFixed(1)}k (Bays 1 & 4)`;
+
+  setGauge('s5-soil-val', 's5-soil-bar', s5.soilRatio);
+  document.getElementById('s5-soil-sub').textContent = `${Math.round(s5.qActualPsf).toLocaleString()} psf ≤ ${state.s5SoilQa.toLocaleString()} psf (${s5.B.toFixed(1)}'×${s5.B.toFixed(1)}')`;
+
+  const s5UpAlert = document.getElementById('s5-uplift-alert');
+  const upOk = s5.upliftSF >= 1.4;
+  s5UpAlert.className = `s3-alert ${upOk ? '' : 'fail'}`;
+  s5UpAlert.innerHTML = upOk
+    ? `<strong>UPLIFT BALLAST PASS (${s5.upliftSF.toFixed(2)}&times;):</strong> Footing + soil weight (${s5.totalBallastKips.toFixed(1)}k) safely resists ${s5.stormUpliftKips}k storm uplift.`
+    : `<strong>UPLIFT BALLAST LOW (${s5.upliftSF.toFixed(2)}&times; &lt; 1.4&times;):</strong> Increase spread footing width B to add dead-weight ballast!`;
+
+  document.getElementById('s5-col-head-badge').textContent = `P = ${s5.P.toFixed(1)}k • M = ${s5.Mwind.toFixed(1)} kip-ft • Δ = ${s5.driftIn.toFixed(2)}"`;
+  document.getElementById('s5-foot-head-badge').textContent = `q = ${Math.round(s5.qActualPsf).toLocaleString()} psf ≤ ${state.s5SoilQa.toLocaleString()} psf • Uplift SF = ${s5.upliftSF.toFixed(2)}×`;
+
   // Stage 3 Live Code Verification UI
   const c3 = computeStage3();
   const s3Sel = document.getElementById('s3-profile-select');
@@ -1298,6 +1651,7 @@ function updateUI() {
   else if (state.activeTab === 'plan') drawPlan();
   else if (state.activeTab === 'truss') drawTruss();
   else if (state.activeTab === 'purlin') drawPurlin();
+  else if (state.activeTab === 'columns') drawColumnsAndFootings();
 }
 
 function switchTab(tab) {
@@ -1315,9 +1669,11 @@ function switchTab(tab) {
   document.getElementById('section-3d-layers').classList.toggle('hidden', tab !== '3d');
   document.getElementById('section-truss-loads').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('section-purlin-nest').classList.toggle('hidden', tab !== 'purlin');
+  document.getElementById('section-stage5-controls').classList.toggle('hidden', tab !== 'columns');
+  document.getElementById('inspector-stage5-card').classList.toggle('hidden', tab !== 'columns');
   document.getElementById('inspector-stage4-card').classList.toggle('hidden', tab !== 'truss');
   document.getElementById('inspector-stage3-card').classList.toggle('hidden', tab !== 'purlin');
-  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss');
+  document.getElementById('inspector-frame-card').classList.toggle('hidden', tab === 'purlin' || tab === 'truss' || tab === 'columns');
 
   updateUI();
   if (tab === '3d') handleResize();
@@ -1335,6 +1691,7 @@ function handleResize() {
   if (state.activeTab === 'plan') drawPlan();
   if (state.activeTab === 'truss') drawTruss();
   if (state.activeTab === 'purlin') drawPurlin();
+  if (state.activeTab === 'columns') drawColumnsAndFootings();
 }
 
 // ============================================================
@@ -1395,6 +1752,13 @@ window.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.cam-btn').forEach(btn => {
     btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
   });
+
+  // Stage 5 Controls (Columns, Bracing, Footings & Report Export)
+  document.getElementById('s5-col-select').addEventListener('change', e => { state.s5Col = e.target.value; updateUI(); });
+  document.getElementById('s5-rod-select').addEventListener('change', e => { state.s5Rod = e.target.value; updateUI(); });
+  bindSegmented('s5-soil-group', val => { state.s5SoilQa = +val; });
+  document.getElementById('param-footing-b').addEventListener('input', e => { state.s5FootB = +e.target.value; updateUI(); });
+  document.getElementById('btn-export-report').addEventListener('click', exportCalculationReport);
 
   // Stage 4 Truss Controls
   document.getElementById('s4-top-select').addEventListener('change', e => { state.s4Top = e.target.value; updateUI(); });
