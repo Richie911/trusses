@@ -73,13 +73,23 @@
       </nav>
 
       <div class="topbar-actions">
+        <button class="btn-ghost" id="btn-auto-size" style="border-color: rgba(16, 185, 129, 0.5); color: #10b981; background: rgba(16, 185, 129, 0.08);" title="Automatically pick the lightest passing purlins, truss, column, rod, footing & slab">
+          Auto-Size
+        </button>
+        <button class="btn-ghost" id="btn-save-json" title="Save current warehouse configuration to JSON">
+          Save
+        </button>
+        <button class="btn-ghost" id="btn-load-json" title="Load a saved warehouse JSON file">
+          Load
+        </button>
+        <input type="file" id="input-load-json" accept=".json" style="display:none;">
         <a href="animation_studio.html" class="btn-ghost" style="text-decoration:none; border-color: rgba(245, 158, 11, 0.45); color: #f59e0b; background: rgba(245, 158, 11, 0.08);" title="Open Animation Studio (Purlin Assembly, 3D Wind Tunnel, Uplift & Anchors)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-          Animation Studio
+          Animation
         </a>
         <button class="btn-ghost" id="btn-reset-defaults" title="Reset to standard 60x100 warehouse">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
-          Reset 60&times;100
+          Reset
         </button>
       </div>
     </header>
@@ -276,6 +286,46 @@
             <input type="checkbox" id="toggle-ceiling">
             <span class="switch"></span>
           </label>
+        </div>
+
+        <!-- DOORS, IECC ENERGY & BRIDGE CRANE -->
+        <div class="sidebar-section" id="section-warehouse-opts">
+          <div class="section-header">
+            <span>Doors, Energy &amp; Crane</span>
+            <span class="unit-tag">IECC / DG7</span>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-oh-doors">Overhead Roll-Up Doors</label>
+              <span class="mono-val text-sky" id="val-oh-doors">2 &times; 12'&times;12'</span>
+            </div>
+            <input type="range" id="param-oh-doors" min="0" max="4" step="1" value="2">
+            <div class="segmented-control" id="door-size-group" style="margin-top:4px;">
+              <button type="button" class="seg-btn active" data-val="12x12">12'&times;12'</button>
+              <button type="button" class="seg-btn" data-val="14x14">14'&times;14'</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-cz">IECC Climate Zone</label>
+              <span class="mono-val" id="val-cz">CZ 5</span>
+            </div>
+            <input type="range" id="param-cz" min="2" max="7" step="1" value="5">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label>Bridge Crane (AISC DG7)</label>
+              <span class="mono-val text-amber" id="val-crane">None</span>
+            </div>
+            <div class="segmented-control" id="crane-group">
+              <button type="button" class="seg-btn active" data-val="0">None</button>
+              <button type="button" class="seg-btn" data-val="5">5-Ton</button>
+              <button type="button" class="seg-btn" data-val="10">10-Ton</button>
+            </div>
+          </div>
         </div>
 
         <!-- 3D LAYER CONTROLS -->
@@ -1259,6 +1309,9 @@
             <div class="prop-row"><span>Lean-To Wing</span><strong class="mono-val text-sky" id="s5-prop-lean">Off</strong></div>
             <div class="prop-row"><span>ACI 360 Slab (Rack)</span><strong class="mono-val text-emerald" id="s5-prop-slab">6" OK (13.5' jts)</strong></div>
             <div class="prop-row"><span>IBC Area / Sprinklers</span><strong class="mono-val text-emerald" id="s5-prop-ibc">S-1 IIB PASS</strong></div>
+            <div class="prop-row"><span>Framed Openings</span><strong class="mono-val" id="s5-prop-doors">2×12'×12' (±22 psf)</strong></div>
+            <div class="prop-row"><span>IECC Energy (C402)</span><strong class="mono-val text-sky" id="s5-prop-iecc">CZ5: R-19+11 / R-13+13</strong></div>
+            <div class="prop-row"><span>Bridge Crane Runway</span><strong class="mono-val text-amber" id="s5-prop-crane">None</strong></div>
           </div>
         </div>
 

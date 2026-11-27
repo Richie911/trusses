@@ -58,6 +58,12 @@ const state = {
   subgradeK: 150,        // pci subgrade reaction modulus
   occType: 'S-1',        // 'S-1' (moderate hazard) | 'S-2' (low hazard)
   sprinklered: true,     // NFPA 13 automatic sprinkler system (IBC 903.2.9)
+  // Framed Openings, IECC Energy & Bridge Crane
+  overheadDoorSize: '12x12', // '12x12' | '14x14'
+  overheadDoorCount: 2,      // 0..4 roll-up doors
+  walkDoorCount: 2,          // 1..4 3x7 steel man doors
+  climateZone: 5,            // IECC C402 / ASHRAE 90.1 climate zone (2..7)
+  craneTons: 0,              // 0 | 5 | 10 ton overhead bridge crane (AISC DG7)
   // Stage 6: Connections & Joint Detailing (AISC Ch. J & K)
   s6JointMode: 'truss-node', // 'truss-node' | 'col-cap' | 'purlin-clip'
   s6WeldSize: 0.1875,        // inches (3/16" = 0.1875)

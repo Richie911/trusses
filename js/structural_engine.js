@@ -474,11 +474,16 @@ function computeStage5() {
   const E = 29000;
   const Hin = H * 12;
 
-  // 1. Gravity axial: governing envelope truss reaction + lean-to rafter + wall + column self-weight
+  // 1. Gravity axial: governing envelope truss reaction + lean-to rafter + wall + column self-weight + bridge crane
   const colSelfKips = ((COL_PLF[state.s5Col] || 26) * (H + m.eaveDepth)) / 1000;
   const wallDead = (bay * H * 3.5) / 1000;
   const leanReact = lean ? lean.highReactKips : 0;
-  const P = env.maxGravReact + leanReact + wallDead + colSelfKips;
+  // AISC Design Guide 7: Overhead Bridge Crane vertical wheel load (with 25% CMAA impact) + 1.5' bracket eccentricity
+  const craneTons = state.craneTons || 0;
+  const craneVertKips = craneTons > 0 ? (craneTons * 2.0 * 1.25 * 0.85 + (craneTons === 10 ? 5.5 : 3.2)) : 0;
+  const craneLatKips = craneTons > 0 ? (craneTons * 2.0 * 0.10) : 0;
+  const craneEccMom = craneVertKips * 1.5; // kip-ft bracket eccentricity moment
+  const P = env.maxGravReact + leanReact + wallDead + colSelfKips + craneVertKips;
 
   // 2. Transverse frame: truss moment-connected to columns (portal), pinned column bases.
   //    Windward/leeward wall loads per ASCE 7 Fig. 27.3-1, both internal pressure signs.
@@ -532,7 +537,7 @@ function computeStage5() {
   const PeStory = (0.85 * Hlat * Hin) / Math.max(0.01, driftAsd);
   const b2Den = 1 - (1.6 * Pstory) / PeStory;
   const B2 = b2Den > 0.05 ? Math.max(1, 1 / b2Den) : 20;
-  const Mr = B2 * Mlat;
+  const Mr = B2 * (Mlat + craneLatKips * (H * 0.75) * 0.5) + craneEccMom;
 
   // Column capacity: strong axis K = 2.0 (sway frame, pinned base); weak axis & LTB braced by girt flange braces
   const girtSp = H / Math.max(3, Math.round(H / 5));
@@ -815,13 +820,137 @@ function computeWarehouseExtras() {
   const egressPass = diagTravelFt <= egressMaxFt;
   const expJointNeeded = m.length > 300;
 
+  // 5. Framed Openings (Overhead Roll-Up & Walk Doors — DASMA 108 / MBMA)
+  const loads = computeRoofLoads();
+  const [doorW, doorH] = (state.overheadDoorSize || '12x12').split('x').map(Number);
+  const doorCount = state.overheadDoorCount || 0;
+  const walkCount = state.walkDoorCount || 2;
+  const dasmaPsf = +(loads.windGirtPsf * 1.05).toFixed(1); // required DASMA 108 ASD wind rating (±psf)
+  const jambSec = (doorW >= 14 || state.windSpeedMph >= 130) ? 'HSS 6×4×1/4 Jamb' : 'C8×14ga Back-to-Back Jamb';
+  const headerSec = doorW >= 14 ? 'W10×12 Header' : 'C10×14ga Box Header';
+  const doorOpenWarn = doorCount > 0 && state.enclosure === 'enclosed' && state.windSpeedMph >= 130;
+
+  // 6. IECC C402 / ASHRAE 90.1 Metal Building Energy Envelope (Climate Zones 2–7)
+  const IECC_TABLE = {
+    2: { roof: 'R-19 + R-11 Ls', wall: 'R-13', uRoof: 0.035, uWall: 0.079 },
+    3: { roof: 'R-19 + R-11 Ls', wall: 'R-13 + R-6.5 ci', uRoof: 0.035, uWall: 0.079 },
+    4: { roof: 'R-19 + R-11 Ls', wall: 'R-13 + R-13 ci', uRoof: 0.035, uWall: 0.052 },
+    5: { roof: 'R-19 + R-11 Ls', wall: 'R-13 + R-13 ci', uRoof: 0.035, uWall: 0.052 },
+    6: { roof: 'R-25 + R-11 Ls', wall: 'R-13 + R-13 ci', uRoof: 0.031, uWall: 0.052 },
+    7: { roof: 'R-30 + R-11 Ls', wall: 'R-13 + R-19.5 ci', uRoof: 0.029, uWall: 0.052 }
+  };
+  const cz = state.climateZone || 5;
+  const iecc = { cz, ...(IECC_TABLE[cz] || IECC_TABLE[5]) };
+
+  // 7. Overhead Bridge Crane Runway (AISC Design Guide 7, CMAA Class C)
+  const craneTons = state.craneTons || 0;
+  let crane = null;
+  if (craneTons > 0) {
+    const wheelKips = craneTons === 10 ? 15.2 : 8.4; // single max wheel load w/ 25% impact
+    const wheelSp = 8.0; // ft truck wheelbase
+    const Lrwy = state.baySpacing;
+    const Mmax = (wheelKips / (2 * Lrwy)) * Math.pow(Lrwy - wheelSp / 2, 2); // kip-ft (2 moving wheels)
+    const girder = craneTons === 10
+      ? { name: 'W24×62 + C15×33.9', Sx: 145, Ix: 1620, Ma: 362 }
+      : { name: 'W18×40 + C12×20.7', Sx: 74,  Ix: 650,  Ma: 185 };
+    const deflIn = (wheelKips * Math.pow(Lrwy * 12, 3)) / (36 * 29000 * girder.Ix);
+    const limIn = (Lrwy * 12) / 600; // AISC DG7 L/600 runway deflection limit
+    const ratio = Math.max(Mmax / girder.Ma, deflIn / limIn);
+    crane = { tons: craneTons, wheelKips, Mmax, girder, deflIn, limIn, ratio, pass: ratio <= 1.0 };
+  }
+
   return {
     h, k, lRad, fr, fAllow, rackStress, rackRatio, forkStress, forkRatio, jointSpacingFt, slabPass,
     rainPsf, Cp, Cs, pondingIdx, pondingPass,
     isPbr, panelSlopeOk, panelNote,
     isS1, baseArea, allowArea, ibcAreaPass, sprinklerReq, sprinklerPass, highPiled,
-    egressMaxFt, diagTravelFt, egressPass, expJointNeeded
+    egressMaxFt, diagTravelFt, egressPass, expJointNeeded,
+    doors: { doorW, doorH, doorCount, walkCount, dasmaPsf, jambSec, headerSec, doorOpenWarn },
+    iecc, crane
   };
+}
+
+// ============================================================
+// ONE-CLICK AUTO-SIZE OPTIMIZER (Lightest Passing Members)
+// ============================================================
+function autoSizeWarehouse() {
+  const changes = [];
+  const orig = { ...state };
+
+  // 1. Z-Purlin depth (Stage 3: bending, uplift, deflection)
+  for (const d of [8, 9.5, 10, 12]) {
+    state.purlinDepth = d;
+    const c3 = computeStage3();
+    if (c3.stressPass && c3.upliftPass && c3.deflPass) break;
+  }
+  if (state.purlinDepth !== orig.purlinDepth) changes.push(`Purlin → Z${state.purlinDepth}"`);
+
+  // 2. Truss chords, webs & fly bracing (Stage 4 all-cases envelope)
+  const topOrder = ['4x4x3/16', '4x4x1/4', '5x5x3/16'];
+  const botOrder = ['3x3x3/16', '4x4x3/16', '4x4x1/4'];
+  const webOrder = ['3x3x1/8', '2.5x2.5x3/16'];
+  let s4Found = false;
+  outer: for (const br of [false, true]) {
+    for (const w of webOrder) {
+      for (const b of botOrder) {
+        for (const t of topOrder) {
+          state.s4Braced = br; state.s4Top = t; state.s4Bot = b; state.s4Web = w;
+          _envCacheKey = null;
+          if (computeStage4Envelope().pass) { s4Found = true; break outer; }
+        }
+      }
+    }
+  }
+  if (!s4Found) { state.s4Braced = true; state.s4Top = '5x5x3/16'; state.s4Bot = '4x4x1/4'; state.s4Web = '2.5x2.5x3/16'; }
+  if (state.s4Top !== orig.s4Top) changes.push(`Top → ${state.s4Top}`);
+  if (state.s4Bot !== orig.s4Bot) changes.push(`Bot → ${state.s4Bot}`);
+  if (state.s4Web !== orig.s4Web) changes.push(`Web → ${state.s4Web}`);
+  if (state.s4Braced !== orig.s4Braced) changes.push(state.s4Braced ? 'Fly Braces ON' : 'Fly Braces OFF');
+
+  // 3. Columns, Bracing Rods, Spread Footing (Stage 5)
+  state.s5ColBrace = 'every';
+  for (const col of ['W8x24', 'W12x26', 'W10x33', 'W14x30', 'W12x35']) {
+    state.s5Col = col;
+    const s5 = computeStage5();
+    if (s5.interRatio <= 1.0 && s5.driftRatio <= 1.0) break;
+  }
+  for (const rod of ['5/8', '3/4', '7/8', '1']) {
+    state.s5Rod = rod;
+    if (computeStage5().rodRatio <= 1.0) break;
+  }
+  for (let B = 3.5; B <= 8.0; B += 0.5) {
+    state.s5FootB = B;
+    const s5 = computeStage5();
+    if (s5.soilRatio <= 1.0 && s5.upliftSF >= 1.0 && s5.footShearRatio <= 1.0 && s5.anchorRatio <= 1.0) break;
+  }
+  if (state.s5Col !== orig.s5Col) changes.push(`Col → ${state.s5Col}`);
+  if (state.s5Rod !== orig.s5Rod) changes.push(`Rod → ${state.s5Rod}"`);
+  if (state.s5FootB !== orig.s5FootB) changes.push(`Footing → ${state.s5FootB.toFixed(1)}'`);
+
+  // 4. Connections (Stage 6)
+  for (const w of [0.1875, 0.25, 0.3125]) {
+    state.s6WeldSize = w;
+    if (computeStage6().weldRatio <= 1.0) break;
+  }
+  for (const b of ['5/8', '3/4', '7/8']) {
+    state.s6BoltDia = b;
+    if (computeStage6().boltRatio <= 1.0) break;
+  }
+  for (const c of [0.5, 0.75, 1.0]) {
+    state.s6CapThk = c;
+    if (computeStage6().capRatio <= 1.0) break;
+  }
+
+  // 5. ACI 360 Industrial Slab thickness
+  for (const t of [5, 6, 7, 8]) {
+    state.slabThk = t;
+    if (computeWarehouseExtras().slabPass) break;
+  }
+  if (state.slabThk !== orig.slabThk) changes.push(`Slab → ${state.slabThk}"`);
+
+  _envCacheKey = null;
+  const s9 = computeStage9();
+  return { changes, allPass: s9.allEngPass };
 }
 
 
