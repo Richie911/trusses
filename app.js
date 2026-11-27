@@ -21,6 +21,9 @@ const state = {
   leanWidth: 20,      // ft (15, 20, 25)
   leanEaveH: 13,      // ft
   snowPg: 35,         // psf ground snow load (ASCE 7 Ch. 7)
+  collateralPsf: 3,   // psf hanging fittings, MEP, lights, sprinklers, solar (Dc)
+  roofLivePsf: 20,    // psf unreduced roof live load (Lr0, IBC/ASCE 7 §4.8)
+  windSpeedMph: 115,  // mph basic ultimate wind speed (ASCE 7-16 Exp C)
   frameRtuLoads: {},  // { [frameNum]: kips } per-frame mid-span point load
   // Stage 3: Secondary Framing (Purlins & Girts)
   s3Mode: 'purlin',      // 'purlin' | 'girt'
@@ -86,16 +89,106 @@ const Z_CATALOG = {
   '12':  { name: 'Z12 × 14ga',  d: 12.0, Ix: 42.0, Sx: 7.00, wt: 6.2 }
 };
 
+// Primary Steel Linear Weights (plf) — shared by Self-Weight Load Engine & Stage 7 BOM
+const HSS_PLF = {
+  '4x4x1/4': 12.21, '4x4x3/16': 9.42, '5x5x3/16': 11.97,
+  '3x3x3/16': 6.87, '2.5x2.5x3/16': 5.59, '3x3x1/8': 4.75
+};
+const COL_PLF = { 'W12x26': 26.0, 'W10x33': 33.0, 'W8x24': 24.0 };
+const ROD_PLF = { '5/8': 1.04, '3/4': 1.50, '7/8': 2.04, '1': 2.67 };
+
+// AISC 360-16 Eq. E3-2 / E3-3 Flexural Buckling Allowable Axial Capacity (ASD, Omega = 1.67)
+function calcAiscCompCap(Ag, r, unbracedIn, Fy = 50) {
+  const KLr = unbracedIn / Math.max(0.1, r);
+  const E = 29000;
+  const Fe = (Math.PI * Math.PI * E) / (KLr * KLr);
+  const Fcr = KLr <= 4.71 * Math.sqrt(E / Fy)
+    ? Math.pow(0.658, Fy / Fe) * Fy
+    : 0.877 * Fe;
+  return { KLr, Fcr, cap: (Fcr / 1.67) * Ag };
+}
+
+// Unified ASCE 7-16 Design Load Engine (feeds Stages 3, 4, 5 & 6)
+function computeRoofLoads(purlinSecOverride, tribOverride) {
+  const purlinSec = purlinSecOverride || Z_CATALOG[String(state.purlinDepth)] || Z_CATALOG['9.5'];
+  const s = state.purlinSpacing;
+  const Lbay = state.baySpacing;
+  const trib = tribOverride !== undefined ? tribOverride : Lbay;
+
+  // 1. Permanent Structural Dead Loads (psf)
+  const roofingPsf = 2.0; // 24ga PBR roof panel + fasteners + 4" blanket insulation
+  const purlinSelfPsf = purlinSec.wt / s; // actual Z-purlin self-weight (psf)
+  const dPurlinStruct = roofingPsf + purlinSelfPsf;
+
+  // Estimate actual truss self-weight (psf) from selected HSS chords & webs
+  const topPlf = HSS_PLF[state.s4Top] || 12.21;
+  const botPlf = HSS_PLF[state.s4Bot] || 9.42;
+  const webPlf = HSS_PLF[state.s4Web] || 5.59;
+  const trussWeightPerFtSpan = topPlf * 1.02 + botPlf + webPlf * 1.45;
+  const trussSelfPsf = trussWeightPerFtSpan / Math.max(10, Lbay);
+  const dTrussStruct = dPurlinStruct + trussSelfPsf + 0.5; // +0.5 psf bracing/clips
+
+  // Collateral Dead Load (Dc): hanging fittings, lights, sprinklers, MEP, solar
+  const Dc = state.collateralPsf;
+  const dPurlinTotal = dPurlinStruct + Dc;
+  const dTrussTotal = dTrussStruct + Dc;
+
+  // 2. ASCE 7 §4.8 Roof Live Load Reduction: Lr = Lr0 * R1 * R2 (>= 12 psf)
+  const Lr0 = state.roofLivePsf;
+  const calcR1 = (At) => At <= 200 ? 1.0 : (At >= 600 ? 0.6 : 1.2 - 0.001 * At);
+  const R2 = state.pitch <= 4 ? 1.0 : Math.max(0.6, 1.2 - 0.05 * state.pitch);
+
+  const AtPurlin = s * Lbay;
+  const LrPurlin = Math.max(12, Lr0 * calcR1(AtPurlin) * R2);
+
+  const AtTruss = state.span * trib;
+  const LrTruss = Math.max(12, Lr0 * calcR1(AtTruss) * R2);
+
+  // 3. ASCE 7 Ch. 7 Snow Load: pf = 0.7 * Ce * Ct * Is * pg
+  const pfSnow = 0.7 * state.snowPg;
+
+  // 4. ASCE 7-16 Wind Pressures (Exposure C, Kz=0.90, Kd=0.85, ASD 0.6W)
+  const V = state.windSpeedMph;
+  const qh = 0.00256 * 0.90 * 1.0 * 0.85 * V * V; // psf ultimate velocity pressure
+  const windGirtPsf = 0.6 * qh * 1.40;    // C&C wall girt pressure (ASD)
+  const windColPsf = 0.6 * qh * 1.05;     // MWFRS sidewall column pressure (ASD)
+  const windEndPsf = 0.6 * qh * 0.90;     // MWFRS endwall longitudinal shear (ASD)
+  const windUpliftPsf = -0.6 * qh * 0.62; // MWFRS full-span roof suction (ASCE 7 Fig. 28.3-1, ASD)
+
+  // ASCE 7 §2.4.1 Uplift Combination: 0.6D_struct + 0.6W (Collateral Dc EXCLUDED from stabilizing weight!)
+  const netUpliftPsf = 0.6 * dTrussStruct + windUpliftPsf;
+
+  // Governing Gravity Loads (D + max(Lr, S))
+  const purlinGovLiveOrSnow = Math.max(LrPurlin, pfSnow);
+  const purlinGovLabel = pfSnow > LrPurlin ? 'D + S' : 'D + Lr';
+  const purlinTotalPsf = dPurlinTotal + purlinGovLiveOrSnow;
+
+  const trussGravityPsf = dTrussTotal + LrTruss;
+  const trussSnowPsf = dTrussTotal + pfSnow;
+  const trussGovGravityPsf = Math.max(trussGravityPsf, trussSnowPsf);
+
+  return {
+    roofingPsf, purlinSelfPsf, trussSelfPsf,
+    dPurlinStruct, dTrussStruct, Dc, dPurlinTotal, dTrussTotal,
+    Lr0, LrPurlin, LrTruss, AtPurlin, AtTruss, pfSnow,
+    V, qh, windGirtPsf, windColPsf, windEndPsf, windUpliftPsf, netUpliftPsf,
+    purlinGovLiveOrSnow, purlinGovLabel, purlinTotalPsf,
+    trussGravityPsf, trussSnowPsf, trussGovGravityPsf
+  };
+}
+
 function computeStage3(depthOverride) {
   const depthKey = String(depthOverride !== undefined ? depthOverride : state.purlinDepth);
   const sec = Z_CATALOG[depthKey] || Z_CATALOG['9.5'];
-  const L = state.baySpacing; // ft (20, 25, 30)
+  const L = state.baySpacing; // ft (15..35)
   const s = state.purlinSpacing; // ft (4, 5, 6)
   const isGirt = state.s3Mode === 'girt';
   const isCont = state.s3Cont === 'continuous';
 
-  // Design pressure (psf): Roof Gravity = 5.5 D + 20 Lr = 25.5 psf; Wall Girt Wind = 22.0 psf
-  const psf = isGirt ? 22.0 : 25.5;
+  const loads = computeRoofLoads(sec);
+  // Roof Purlin governs by max(D + Dc + Lr, D + Dc + S); Wall Girt governs by ASCE 7 C&C Wind
+  const psf = isGirt ? loads.windGirtPsf : loads.purlinTotalPsf;
+  const govCase = isGirt ? `0.6W (${loads.V} mph)` : loads.purlinGovLabel;
   const wPlf = psf * s; // lb/ft
   const wIn = wPlf / 12; // lb/in
   const Lin = L * 12;    // in
@@ -124,7 +217,7 @@ function computeStage3(depthOverride) {
   const lOver = Math.round(Lin / Math.max(0.01, defl));
 
   return {
-    sec, L, s, isGirt, isCont, psf, wPlf,
+    sec, L, s, isGirt, isCont, psf, govCase, loads, wPlf,
     mPos, mNeg, fb, Fb, stressRatio,
     defl, lim240, lim180, activeLimit, deflRatio, lOver,
     stressPass: stressRatio <= 1.0,
@@ -163,8 +256,8 @@ const HSS_BOT = {
   '3x3x3/16': { name: 'HSS 3×3×3/16', Ag: 1.89, r: 1.13, tensCap: 56.7 }
 };
 const HSS_WEB = {
-  '2.5x2.5x3/16': { name: 'HSS 2.5×2.5×3/16', Ag: 1.55, cap: 32.0 },
-  '3x3x1/8':      { name: 'HSS 3×3×1/8',      Ag: 1.34, cap: 26.5 }
+  '2.5x2.5x3/16': { name: 'HSS 2.5×2.5×3/16', Ag: 1.55, r: 0.937, cap: 32.0 },
+  '3x3x1/8':      { name: 'HSS 3×3×1/8',      Ag: 1.34, r: 1.17,  cap: 26.5 }
 };
 
 // ============================================================
@@ -364,14 +457,17 @@ function computeStage4() {
   const trib = isEndwall ? state.baySpacing / 2 : state.baySpacing;
   const rtuKips = state.frameRtuLoads[fIdx] || 0;
 
-  // Compute ASCE 7 Roof Design Pressures (psf)
-  const pfSnow = 0.7 * state.snowPg; // ASCE 7 Eq. 7.3-1 (Ce=1, Ct=1, Is=1)
-  const driftPeakPsf = pfSnow + Math.min(65, 0.43 * Math.pow(L, 1 / 3) * Math.pow(state.snowPg + 10, 0.25) * 18);
+  // Compute ASCE 7 Roof Design Pressures (psf) via unified load engine
+  const loads = computeRoofLoads(undefined, trib);
+  const pfSnow = loads.pfSnow;
+  const driftPeakPsf = pfSnow > 0
+    ? pfSnow + Math.min(65, 0.43 * Math.pow(L, 1 / 3) * Math.pow(state.snowPg + 10, 0.25) * 18)
+    : 0;
 
-  let psf = 21.0; // Gravity: 9.0 D + 12.0 Lr
-  if (state.loadCase === 'uplift') psf = -8.4;
-  else if (state.loadCase === 'snow') psf = 9.0 + pfSnow;
-  else if (state.loadCase === 'drift') psf = 9.0 + (pfSnow + driftPeakPsf) / 2;
+  let psf = loads.trussGravityPsf; // D_struct + Dc + Lr(reduced)
+  if (state.loadCase === 'uplift') psf = loads.netUpliftPsf; // 0.6*D_struct + 0.6W (Dc excluded!)
+  else if (state.loadCase === 'snow') psf = loads.trussSnowPsf; // D_struct + Dc + pf
+  else if (state.loadCase === 'drift') psf = loads.dTrussTotal + (pfSnow + driftPeakPsf) / 2;
 
   const panelLen = L / m.panels;
   const nodeLoadsY = [];
@@ -382,7 +478,7 @@ function computeStage4() {
       // Windward left half = balanced snow; Leeward right half = triangular ASCE 7 drift surcharge!
       const frac = i / m.panels;
       const surcharge = frac >= 0.5 ? (driftPeakPsf - pfSnow) * ((frac - 0.5) * 2) : 0;
-      localPsf = 9.0 + pfSnow + surcharge;
+      localPsf = loads.dTrussTotal + pfSnow + surcharge;
     }
     nodeLoadsY.push((localPsf * trib * panelLen * endFactor) / 1000); // kips
   }
@@ -402,7 +498,24 @@ function computeStage4() {
 
   const peakTop = topMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, topMems[0]);
   const peakBot = botMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, botMems[0]);
-  const peakDiag = diagMems.reduce((a, b) => Math.abs(b.force) > Math.abs(a.force) ? b : a, diagMems[0]);
+
+  // Evaluate EVERY web diagonal against exact AISC E3 buckling (compression) or 0.6Fy*Ag (tension)
+  const webTensCap = 0.60 * 50 * webSec.Ag;
+  let peakDiag = diagMems[0];
+  let webUtil = 0;
+  let webCap = webTensCap;
+  let webKLr = 0;
+  diagMems.forEach(dm => {
+    const comp = calcAiscCompCap(webSec.Ag, webSec.r, dm.lenFt * 12, 50);
+    const cap = dm.force < 0 ? comp.cap : webTensCap;
+    const u = Math.abs(dm.force) / Math.max(0.1, cap);
+    if (u > webUtil) {
+      webUtil = u;
+      peakDiag = dm;
+      webCap = cap;
+      webKLr = comp.KLr;
+    }
+  });
 
   const topForce = peakTop.force;
   const botForce = peakBot.force;
@@ -412,35 +525,29 @@ function computeStage4() {
   const endDiagMag = Math.abs(endDiagForce);
   const mMax = (Math.abs(wKlf) * L * L) / 8 + (rtuKips * L) / 4;
 
-  // Top chord slenderness & capacity (braced by purlins every panelLen)
-  const topUnbracedIn = panelLen * 12;
-  const topKLr = topUnbracedIn / topSec.r;
-  const topCap = topForce < 0 ? topSec.cap : (0.60 * 50 * topSec.Ag);
-  const topUtil = topForceMag / topCap;
+  // Top chord exact AISC E3 buckling (braced laterally by purlins at every panel point)
+  const topComp = calcAiscCompCap(topSec.Ag, topSec.r, peakTop.lenFt * 12, 50);
+  const topKLr = topComp.KLr;
+  const topCap = topForce < 0 ? topComp.cap : (0.60 * 50 * topSec.Ag);
+  const topUtil = topForceMag / Math.max(0.1, topCap);
 
   // Bottom chord capacity (Tension under Gravity/Snow; Buckling under Wind Uplift!)
   const botUnbracedFt = state.s4Braced ? 15.0 : L;
-  const botKLr = (botUnbracedFt * 12) / botSec.r;
-  const Fe = (Math.PI * Math.PI * 29000) / (botKLr * botKLr);
-  const Fcr = botKLr <= 4.71 * Math.sqrt(29000 / 50)
-    ? Math.pow(0.658, 50 / Fe) * 50
-    : 0.877 * Fe;
-  const botCompCap = (Fcr / 1.67) * botSec.Ag;
+  const botComp = calcAiscCompCap(botSec.Ag, botSec.r, botUnbracedFt * 12, 50);
+  const botKLr = botComp.KLr;
+  const botCompCap = botComp.cap;
   const botCap = botForce < 0 ? botCompCap : botSec.tensCap;
   const botUtil = botForceMag / Math.max(0.1, botCap);
   const upliftBucklingFail = botForce < 0 && (botKLr > 200 || botUtil > 1.0);
-
-  // Web diagonal utilization
-  const webUtil = endDiagMag / webSec.cap;
 
   const overallPass = topUtil <= 1.0 && botUtil <= 1.0 && webUtil <= 1.0 && !upliftBucklingFail;
 
   return {
     topSec, botSec, webSec, isGravity, isUplift, L, trib, isEndwall, fIdx, rtuKips,
-    psf, pfSnow, driftPeakPsf, wKlf,
+    loads, psf, pfSnow, driftPeakPsf, wKlf,
     totalLoadKips, reactionKips, panelLoadKips, mMax,
     topForce, botForce, topForceMag, botForceMag,
-    endDiagForce, endDiagMag,
+    peakDiag, endDiagForce, endDiagMag, webCap, webKLr,
     topKLr, topCap, topUtil,
     botUnbracedFt, botKLr, botCompCap, botCap, botUtil, upliftBucklingFail,
     webUtil, overallPass, fea, nodeLoadsY
@@ -469,14 +576,18 @@ function computeStage5() {
   const H = state.clearHeight; // ft
   const bay = state.baySpacing; // ft
 
+  const loads = computeRoofLoads(undefined, bay);
+
   // 1. Column Axial + Strong-Axis Wind Bending (AISC Ch. H)
-  const trussReact = Math.abs(s4.isGravity ? s4.reactionKips : (0.525 * state.span) / 2);
+  // Always check governing downward gravity reaction (max of active gravity/snow/drift or D+max(Lr,S))
+  const govGravityReact = (loads.trussGovGravityPsf * bay * (state.span / 2)) / 1000 + (s4.rtuKips / 2);
+  const trussReact = s4.isGravity ? Math.max(Math.abs(s4.reactionKips), govGravityReact) : govGravityReact;
   const wallDead = (state.baySpacing * H * 3.5) / 1000; // ~1.75 kips
-  const P = trussReact + wallDead; // ~17.5 kips
-  const pwPsf = 16.0; // ASD 0.6W wall pressure
-  const wColPlf = pwPsf * bay; // 400 plf
+  const P = trussReact + wallDead;
+  const pwPsf = loads.windColPsf; // ASCE 7-16 ASD 0.6W sidewall pressure
+  const wColPlf = pwPsf * bay;
   const wColKlf = wColPlf / 1000;
-  const Mwind = (wColKlf * H * H) / 8; // 20.0 kip-ft
+  const Mwind = (wColKlf * H * H) / 8;
 
   const axialRatio = P / col.Pa;
   const bendRatio = Mwind / col.Ma;
@@ -492,9 +603,9 @@ function computeStage5() {
 
   // 3. Longitudinal Endwall Wind Shear -> X-Bracing Rod Tension
   const endArea = state.span * (H + m.eaveDepth);
-  const vSidewall = (14.0 * endArea) / 2000; // kips per sidewall (~9.45k)
+  const vSidewall = (loads.windEndPsf * endArea) / 2000; // kips per sidewall
   const braceAngle = Math.atan2(H, bay);
-  const tRod = vSidewall / Math.cos(braceAngle); // ~12.1 kips
+  const tRod = vSidewall / Math.cos(braceAngle);
   const rodRatio = tRod / rod.cap;
 
   // 4. Concrete Spread Footing (B x B x 1.5' thick) + Soil Bearing + Uplift Ballast
@@ -504,7 +615,9 @@ function computeStage5() {
   const footWtKips = (footVol * 150) / 1000; // concrete 150 pcf
   const soilOverburdenKips = (footArea * 1.5 * 100) / 1000; // 1.5' frost-depth soil @ 100 pcf
   const totalBallastKips = footWtKips + soilOverburdenKips;
-  const stormUpliftKips = 4.1; // from 112 mph overturning + suction
+  // Dynamic net uplift at column base (0.6D_struct + 0.6W, excluding collateral load Dc!)
+  const netUpliftReact = Math.max(0, -loads.netUpliftPsf) * bay * (state.span / 2) / 1000;
+  const stormUpliftKips = Math.max(0.5, netUpliftReact - 0.6 * wallDead);
   const upliftSF = totalBallastKips / stormUpliftKips;
 
   const qActualPsf = ((P + footWtKips) * 1000) / footArea;
@@ -2040,13 +2153,6 @@ function exportActiveSvg() {
 // ============================================================
 // STAGE 7: BILL OF MATERIALS (BOM), STEEL TONNAGE & COST ENGINE
 // ============================================================
-const HSS_PLF = {
-  '4x4x1/4': 12.21, '4x4x3/16': 9.42, '5x5x3/16': 11.97,
-  '3x3x3/16': 6.87, '2.5x2.5x3/16': 5.59, '3x3x1/8': 4.75
-};
-const COL_PLF = { 'W12x26': 26.0, 'W10x33': 33.0, 'W8x24': 24.0 };
-const ROD_PLF = { '5/8': 1.04, '3/4': 1.50, '7/8': 2.04, '1': 2.67 };
-
 function computeStage7() {
   const m = getMetrics();
   const c3 = computeStage3();
@@ -2327,7 +2433,12 @@ function computeStage6() {
   // AISC Section J2.4: ASD Allowable weld shear strength = 0.30 * 70 ksi * (0.707 * tw) = 14.85 * tw (kips/linear inch)
   const m = getMetrics();
   const panelLen = state.span / m.panels;
-  const diagAngle = Math.atan2(m.eaveDepth + (m.roofRise / (m.panels / 2)), panelLen);
+  let diagAngle = Math.atan2(m.eaveDepth + (m.roofRise / (m.panels / 2)), panelLen);
+  if (s4.peakDiag && s4.fea && s4.fea.nodes) {
+    const p1 = s4.fea.nodes[s4.peakDiag.n1];
+    const p2 = s4.fea.nodes[s4.peakDiag.n2];
+    if (p1 && p2) diagAngle = Math.atan2(Math.abs(p2.y - p1.y), Math.max(0.01, Math.abs(p2.x - p1.x)));
+  }
   const sinTheta = Math.max(0.35, Math.sin(diagAngle));
 
   const weldUnitCap = 14.85 * tw; // ASD kip/in (e.g. 3/16" -> 2.784 kip/in)
@@ -3114,7 +3225,7 @@ function updateUI() {
     : `-${s4.botForceMag.toFixed(1)}k / ${s4.botCap.toFixed(1)}k • KL/r = ${Math.round(s4.botKLr)}`;
 
   setGauge('s4-web-util', 's4-web-bar', s4.webUtil);
-  document.getElementById('s4-web-sub').textContent = `${s4.endDiagMag.toFixed(1)}k / ${s4.webSec.cap.toFixed(1)}k (V = ${Math.abs(s4.reactionKips).toFixed(2)}k)`;
+  document.getElementById('s4-web-sub').textContent = `${s4.endDiagForce >= 0 ? '+' : ''}${s4.endDiagForce.toFixed(1)}k / ${s4.webCap.toFixed(1)}k • KL/r = ${Math.round(s4.webKLr)}`;
 
   const uAlert = document.getElementById('s4-uplift-alert');
   if (s4.isGravity) {
@@ -3139,7 +3250,15 @@ function updateUI() {
   const leanCount = (state.leanLeft ? 1 : 0) + (state.leanRight ? 1 : 0);
   document.getElementById('val-lean-width').textContent = leanCount > 0 ? `${leanCount}× ${state.leanWidth}' Wing` : `${state.leanWidth}' Wide`;
   document.getElementById('val-snow-pg').textContent = `${state.snowPg} psf`;
-  const caseLabels = { gravity: 'D + Lr', uplift: '0.6D + 0.6W', snow: `D + S (${Math.round(0.7 * state.snowPg)} psf)`, drift: 'D + S_drift' };
+  document.getElementById('val-collateral').textContent = `${state.collateralPsf} psf`;
+  document.getElementById('val-roof-live').textContent = `${state.roofLivePsf} psf`;
+  document.getElementById('val-wind-v').textContent = `${state.windSpeedMph} mph`;
+  const caseLabels = {
+    gravity: `D+Lr (${s4.psf.toFixed(1)} psf)`,
+    uplift: `0.6D+0.6W (${s4.psf.toFixed(1)} psf)`,
+    snow: `D+S (${s4.psf.toFixed(1)} psf)`,
+    drift: `D+S_drift (${s4.psf.toFixed(1)} psf)`
+  };
   document.getElementById('val-s4-case').textContent = caseLabels[state.loadCase] || 'D + Lr';
   document.getElementById('val-s4-frame-trib').textContent = `${s4.trib}' Trib`;
   document.getElementById('val-frame-rtu').textContent = `${s4.rtuKips.toFixed(1)} kips`;
@@ -3190,7 +3309,7 @@ function updateUI() {
   const upOk = s5.upliftSF >= 1.4;
   s5UpAlert.className = `s3-alert ${upOk ? '' : 'fail'}`;
   s5UpAlert.innerHTML = upOk
-    ? `<strong>UPLIFT BALLAST PASS (${s5.upliftSF.toFixed(2)}&times;):</strong> Footing + soil weight (${s5.totalBallastKips.toFixed(1)}k) safely resists ${s5.stormUpliftKips}k storm uplift.`
+    ? `<strong>UPLIFT BALLAST PASS (${s5.upliftSF.toFixed(2)}&times;):</strong> Footing + soil weight (${s5.totalBallastKips.toFixed(1)}k) safely resists ${s5.stormUpliftKips.toFixed(1)}k storm uplift.`
     : `<strong>UPLIFT BALLAST LOW (${s5.upliftSF.toFixed(2)}&times; &lt; 1.4&times;):</strong> Increase spread footing width B to add dead-weight ballast!`;
 
   document.getElementById('s5-col-head-badge').textContent = `P = ${s5.P.toFixed(1)}k • M = ${s5.Mwind.toFixed(1)} kip-ft • Δ = ${s5.driftIn.toFixed(2)}"`;
@@ -3214,7 +3333,7 @@ function updateUI() {
   const sBar = document.getElementById('s3-stress-bar');
   sBar.style.width = `${Math.min(100, sPct)}%`;
   sBar.className = `meter-fill ${sPct > 100 ? 'fail' : (sPct > 80 ? 'warn' : 'pass')}`;
-  document.getElementById('s3-stress-sub').textContent = `f_b = ${c3.fb.toFixed(1)} ksi ${c3.stressPass ? '≤' : '>'} 30.0 ksi (M+ = ${c3.mPos.toFixed(2)} kip-ft)`;
+  document.getElementById('s3-stress-sub').textContent = `f_b = ${c3.fb.toFixed(1)} ksi ${c3.stressPass ? '≤' : '>'} 30.0 ksi (${c3.govCase}: ${c3.psf.toFixed(1)} psf)`;
 
   const dPct = Math.round(c3.deflRatio * 100);
   document.getElementById('s3-defl-val').textContent = `${dPct}%`;
@@ -3637,6 +3756,9 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('toggle-lean-right').addEventListener('change', e => { state.leanRight = e.target.checked; updateUI(); });
   bindSegmented('lean-width-group', val => { state.leanWidth = +val; });
   document.getElementById('param-snow-pg').addEventListener('input', e => { state.snowPg = +e.target.value; updateUI(); });
+  document.getElementById('param-collateral').addEventListener('input', e => { state.collateralPsf = +e.target.value; updateUI(); });
+  document.getElementById('param-roof-live').addEventListener('input', e => { state.roofLivePsf = +e.target.value; updateUI(); });
+  document.getElementById('param-wind-v').addEventListener('input', e => { state.windSpeedMph = +e.target.value; updateUI(); });
   document.getElementById('s4-frame-select').addEventListener('change', e => { state.selectedFrame = +e.target.value; updateUI(); });
   document.getElementById('param-frame-rtu').addEventListener('input', e => {
     const fIdx = Math.min(state.selectedFrame, getMetrics().frameCount);
@@ -3754,10 +3876,18 @@ window.addEventListener('DOMContentLoaded', () => {
     state.pitch = 1;
     state.purlinDepth = 9.5;
     state.selectedFrame = 2;
+    state.collateralPsf = 3;
+    state.roofLivePsf = 20;
+    state.snowPg = 35;
+    state.windSpeedMph = 115;
     document.getElementById('param-span').value = 60;
     document.getElementById('param-bays').value = 4;
     document.getElementById('param-bay-spacing').value = 25;
     document.getElementById('param-height').value = 20;
+    document.getElementById('param-collateral').value = 3;
+    document.getElementById('param-roof-live').value = 20;
+    document.getElementById('param-snow-pg').value = 35;
+    document.getElementById('param-wind-v').value = 115;
     document.querySelectorAll('#pitch-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '1'));
     document.querySelectorAll('#purlin-depth-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === '9.5'));
     updateUI();

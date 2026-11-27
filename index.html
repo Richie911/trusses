@@ -192,6 +192,46 @@
           </div>
         </div>
 
+        <!-- UNIFIED DESIGN LOADS (ASCE 7-16 — Feeds Stages 3, 4, 5 & 6) -->
+        <div class="sidebar-section" id="section-design-loads">
+          <div class="section-header">
+            <span>Design Loads (ASCE 7)</span>
+            <span class="unit-tag">psf / mph</span>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-collateral" title="Hanging lights, sprinklers, MEP ducts, conduits, solar arrays">Collateral Load (D<sub>c</sub>)</label>
+              <span class="mono-val text-amber" id="val-collateral">3 psf</span>
+            </div>
+            <input type="range" id="param-collateral" min="0" max="15" step="1" value="3">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-roof-live" title="Unreduced roof live load (IBC minimum 20 psf); ASCE 7 §4.8 area reduction applied to trusses">Roof Live Load (L<sub>r</sub>)</label>
+              <span class="mono-val" id="val-roof-live">20 psf</span>
+            </div>
+            <input type="range" id="param-roof-live" min="12" max="30" step="2" value="20">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-snow-pg" title="Ground snow load (ASCE 7 Ch. 7); flat roof snow pf = 0.7 × pg">Ground Snow (p<sub>g</sub>)</label>
+              <span class="mono-val text-sky" id="val-snow-pg">35 psf</span>
+            </div>
+            <input type="range" id="param-snow-pg" min="0" max="80" step="5" value="35">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="param-wind-v" title="Basic ultimate 3-second gust wind speed (ASCE 7-16 Exposure C)">Wind Speed (V<sub>ult</sub>)</label>
+              <span class="mono-val" id="val-wind-v">115 mph</span>
+            </div>
+            <input type="range" id="param-wind-v" min="90" max="160" step="5" value="115">
+          </div>
+        </div>
+
         <!-- 3D LAYER CONTROLS -->
         <div class="sidebar-section" id="section-3d-layers">
           <div class="section-header">
@@ -247,14 +287,6 @@
               <button type="button" class="seg-btn" data-val="snow">Snow (D+S)</button>
               <button type="button" class="seg-btn" data-val="drift">Snow Drift</button>
             </div>
-          </div>
-
-          <div class="control-group">
-            <div class="control-label">
-              <label for="param-snow-pg">Ground Snow Load (p<sub>g</sub>)</label>
-              <span class="mono-val" id="val-snow-pg">35 psf</span>
-            </div>
-            <input type="range" id="param-snow-pg" min="15" max="80" step="5" value="35">
           </div>
 
           <div class="control-group">
