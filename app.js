@@ -308,33 +308,7 @@ function rebuild3DModel() {
     }
   }
 
-  // 6. Framed Openings (3D Roll-Up Overhead Doors, Jambs/Headers, Walk Doors) & Bridge Crane Runway
-  const ohCount = state.overheadDoorCount || 0;
-  if (ohCount > 0) {
-    const [dW, dH] = (state.overheadDoorSize || '12x12').split('x').map(Number);
-    const matDoor = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.55, metalness: 0.45 });
-    const matJamb = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.65 });
-    // Place roll-up doors evenly along front sidewall (z = +halfS) centered in bays, plus front endwall if > bays
-    for (let d = 0; d < ohCount; d++) {
-      const bayIdx = d % state.bays;
-      const dxPos = -halfL + (bayIdx + 0.5) * state.baySpacing;
-      const zFace = d < state.bays ? halfS + 0.12 : -halfS - 0.12;
-      const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(dW, dH, 0.35), matDoor);
-      doorMesh.position.set(dxPos, dH / 2, zFace);
-      buildingGroup.add(doorMesh);
-      // Steel door jambs & header
-      addBeam3D(buildingGroup, new THREE.Vector3(dxPos - dW / 2, 0, zFace), new THREE.Vector3(dxPos - dW / 2, H, zFace), 0.35, matJamb);
-      addBeam3D(buildingGroup, new THREE.Vector3(dxPos + dW / 2, 0, zFace), new THREE.Vector3(dxPos + dW / 2, H, zFace), 0.35, matJamb);
-      addBeam3D(buildingGroup, new THREE.Vector3(dxPos - dW / 2, dH, zFace), new THREE.Vector3(dxPos + dW / 2, dH, zFace), 0.45, matJamb);
-    }
-    // Walk door (3'x7') on front endwall (x = -halfL)
-    const matWalk = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, metalness: 0.3 });
-    const walkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.35, 7, 3), matWalk);
-    walkMesh.position.set(-halfL - 0.15, 3.5, halfS - 6);
-    buildingGroup.add(walkMesh);
-  }
-
-  // Optional Overhead Bridge Crane Runway Girders & Bridge Beam (AISC DG7)
+  // 6. Optional Overhead Bridge Crane Runway Girders & Bridge Beam (AISC DG7)
   if ((state.craneTons || 0) > 0) {
     const matCrane = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.55 });
     const craneY = H - 3.5;
@@ -518,34 +492,6 @@ function drawPlan() {
   ctx.strokeStyle = '#475569';
   ctx.lineWidth = 2;
   ctx.strokeRect(ox, oy, drawW, drawH);
-
-  // Framed Openings in 2D Plan (Roll-Up Doors on bottom sidewall + Walk Door on left endwall)
-  const ohCount = state.overheadDoorCount || 0;
-  if (ohCount > 0) {
-    const [dW] = (state.overheadDoorSize || '12x12').split('x').map(Number);
-    for (let d = 0; d < ohCount; d++) {
-      const bayIdx = d % state.bays;
-      const cx = ox + (bayIdx + 0.5) * state.baySpacing * scale;
-      const yEdge = d < state.bays ? oy + drawH : oy;
-      const wPx = dW * scale;
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(cx - wPx / 2, yEdge);
-      ctx.lineTo(cx + wPx / 2, yEdge);
-      ctx.stroke();
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = '600 9px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(`OH ${state.overheadDoorSize}`, cx, d < state.bays ? yEdge - 6 : yEdge + 11);
-    }
-    // Walk door symbol on left endwall
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(ox, oy + drawH - 6 * scale, 3 * scale, -Math.PI / 2, 0);
-    ctx.stroke();
-  }
 
   // Frames, columns & CAD grid bubbles
   for (let i = 0; i < m.frameCount; i++) {
@@ -1827,18 +1773,16 @@ function updateUI() {
     const ibcOk = wh.ibcAreaPass && wh.sprinklerPass && wh.egressPass;
     ibcEl.textContent = `${state.occType} IIB ${ibcOk ? 'PASS' : (!wh.sprinklerPass ? 'SPRK REQ' : 'AREA/EGR')}`;
     ibcEl.className = `mono-val ${ibcOk ? 'text-emerald' : 'text-amber'}`;
-    const drEl = document.getElementById('s5-prop-doors');
-    if (drEl) {
-      drEl.textContent = wh.doors.doorCount > 0 ? `${wh.doors.doorCount}×${state.overheadDoorSize} (±${wh.doors.dasmaPsf} psf)` : 'Walk Only';
-      document.getElementById('s5-prop-iecc').textContent = `CZ${wh.iecc.cz}: ${wh.iecc.roof} / ${wh.iecc.wall}`;
+    const ieccEl = document.getElementById('s5-prop-iecc');
+    if (ieccEl) {
+      ieccEl.textContent = `CZ${wh.iecc.cz}: ${wh.iecc.roof} / ${wh.iecc.wall}`;
       const crEl = document.getElementById('s5-prop-crane');
       crEl.textContent = wh.crane ? `${wh.crane.tons}T ${wh.crane.girder.name} (${Math.round(wh.crane.ratio * 100)}%)` : 'None';
     }
   }
-  const ohValEl = document.getElementById('val-oh-doors');
-  if (ohValEl) {
-    ohValEl.textContent = state.overheadDoorCount > 0 ? `${state.overheadDoorCount} × ${state.overheadDoorSize.replace('x', "'×")}'` : 'None';
-    document.getElementById('val-cz').textContent = `CZ ${state.climateZone}`;
+  const czValEl = document.getElementById('val-cz');
+  if (czValEl) {
+    czValEl.textContent = `CZ ${state.climateZone}`;
     document.getElementById('val-crane').textContent = state.craneTons > 0 ? `${state.craneTons}-Ton` : 'None';
   }
 
@@ -2307,8 +2251,6 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('param-frost').addEventListener('input', e => { state.s5FrostIn = +e.target.value; updateUI(); });
   document.getElementById('param-rack-post').addEventListener('input', e => { state.rackPostKips = +e.target.value; updateUI(); });
   document.getElementById('toggle-sprinklered').addEventListener('change', e => { state.sprinklered = e.target.checked; updateUI(); });
-  document.getElementById('param-oh-doors').addEventListener('input', e => { state.overheadDoorCount = +e.target.value; updateUI(); });
-  bindSegmented('door-size-group', val => { state.overheadDoorSize = val; });
   document.getElementById('param-cz').addEventListener('input', e => { state.climateZone = +e.target.value; updateUI(); });
   bindSegmented('crane-group', val => { state.craneTons = +val; });
 
@@ -2326,7 +2268,7 @@ window.addEventListener('DOMContentLoaded', () => {
     setVal('param-snow-pg', state.snowPg); setVal('param-wind-v', state.windSpeedMph);
     setVal('param-sds', state.sds); setVal('param-footing-b', state.s5FootB);
     setVal('param-frost', state.s5FrostIn); setVal('param-rack-post', state.rackPostKips);
-    setVal('param-oh-doors', state.overheadDoorCount); setVal('param-cz', state.climateZone);
+    setVal('param-cz', state.climateZone);
     setVal('s4-truss-type', state.trussType); setVal('s4-top-select', state.s4Top);
     setVal('s4-bot-select', state.s4Bot); setVal('s4-web-select', state.s4Web);
     setVal('s5-col-select', state.s5Col); setVal('s5-rod-select', state.s5Rod);
@@ -2338,7 +2280,7 @@ window.addEventListener('DOMContentLoaded', () => {
     setSeg('roof-panel-group', state.roofPanel); setSeg('s4-brace-group', state.s4Braced ? 'braced' : 'unbraced');
     setSeg('s5-cbrace-group', state.s5ColBrace); setSeg('s5-dlim-group', state.s5DriftLim);
     setSeg('s5-soil-group', state.s5SoilQa); setSeg('slab-thk-group', state.slabThk);
-    setSeg('occ-type-group', state.occType); setSeg('door-size-group', state.overheadDoorSize);
+    setSeg('occ-type-group', state.occType);
     setSeg('crane-group', state.craneTons); setSeg('s6-weld-group', state.s6WeldSize);
     setSeg('s6-bolt-group', state.s6BoltDia); setSeg('s6-cap-group', state.s6CapThk);
   }

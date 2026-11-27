@@ -820,17 +820,7 @@ function computeWarehouseExtras() {
   const egressPass = diagTravelFt <= egressMaxFt;
   const expJointNeeded = m.length > 300;
 
-  // 5. Framed Openings (Overhead Roll-Up & Walk Doors — DASMA 108 / MBMA)
-  const loads = computeRoofLoads();
-  const [doorW, doorH] = (state.overheadDoorSize || '12x12').split('x').map(Number);
-  const doorCount = state.overheadDoorCount || 0;
-  const walkCount = state.walkDoorCount || 2;
-  const dasmaPsf = +(loads.windGirtPsf * 1.05).toFixed(1); // required DASMA 108 ASD wind rating (±psf)
-  const jambSec = (doorW >= 14 || state.windSpeedMph >= 130) ? 'HSS 6×4×1/4 Jamb' : 'C8×14ga Back-to-Back Jamb';
-  const headerSec = doorW >= 14 ? 'W10×12 Header' : 'C10×14ga Box Header';
-  const doorOpenWarn = doorCount > 0 && state.enclosure === 'enclosed' && state.windSpeedMph >= 130;
-
-  // 6. IECC C402 / ASHRAE 90.1 Metal Building Energy Envelope (Climate Zones 2–7)
+  // 5. IECC C402 / ASHRAE 90.1 Metal Building Energy Envelope (Climate Zones 2–7)
   const IECC_TABLE = {
     2: { roof: 'R-19 + R-11 Ls', wall: 'R-13', uRoof: 0.035, uWall: 0.079 },
     3: { roof: 'R-19 + R-11 Ls', wall: 'R-13 + R-6.5 ci', uRoof: 0.035, uWall: 0.079 },
@@ -865,7 +855,6 @@ function computeWarehouseExtras() {
     isPbr, panelSlopeOk, panelNote,
     isS1, baseArea, allowArea, ibcAreaPass, sprinklerReq, sprinklerPass, highPiled,
     egressMaxFt, diagTravelFt, egressPass, expJointNeeded,
-    doors: { doorW, doorH, doorCount, walkCount, dasmaPsf, jambSec, headerSec, doorOpenWarn },
     iecc, crane
   };
 }
